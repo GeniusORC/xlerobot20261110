@@ -14,7 +14,7 @@ from datetime import datetime
 
 import numpy as np
 import requests
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 from . import capture, motion, pose, state, store, views
 from .state import (DB_PATH, DEFAULT_SOURCE, HEALTH_DIR, ROBOT_API,
@@ -131,24 +131,46 @@ def history_page():
 
 @app.get("/api/history/trend")
 def api_history_trend():
+    """Trend series with cadence/step/symmetry/quality for the chart and UI.
+
+    Backward compatible: each item keeps the original ``ts``,
+    ``step_length_m`` and ``risk`` keys and adds the extra fields the new
+    trend card reads.
+    """
     days = min(max(request.args.get("days", default=30, type=int), 1), 365)
-    store.init_db()
-    with sqlite3.connect(DB_PATH) as db:
-        db.row_factory = sqlite3.Row
-        rows = db.execute(
-            "SELECT ts, step_length_m, risk FROM sessions "
-            "WHERE step_length_m IS NOT NULL ORDER BY ts DESC LIMIT 200"
-        ).fetchall()
-    values = [dict(ts=r["ts"], step_length_m=r["step_length_m"], risk=r["risk"])
-              for r in reversed(rows)]
-    if values:
+    rows = store.recent_sessions(limit=400)
+    values = []
+    for r in reversed(rows):
         try:
             cutoff = time.time() - days * 86400
-            values = [v for v in values
-                      if datetime.fromisoformat(v["ts"]).timestamp() >= cutoff]
-        except ValueError:
+            if datetime.fromisoformat(r["ts"]).timestamp() < cutoff:
+                continue
+        except (ValueError, TypeError):
             pass
+        values.append({
+            "ts": r["ts"],
+            "risk": r["risk"],
+            "step_length_m": r["step_length_m"],
+            "cadence_spm": r["cadence_spm"],
+            "symmetry_pct": r["symmetry_pct"],
+            "distance_m": r["distance_m"],
+            "quality": r["quality"],
+        })
     return jsonify({"sessions": values})
+
+
+@app.get("/api/export.csv")
+def api_export_csv():
+    """Download the recent sessions as CSV (spreadsheet / record keeping)."""
+    limit = min(max(request.args.get("limit", default=200, type=int), 1), 1000)
+    csv_text = store.sessions_csv(limit=limit)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        csv_text,
+        mimetype="text/csv",  # Flask appends charset=utf-8 itself
+        headers={"Content-Disposition":
+                 f'attachment; filename="xlerobot_health_{stamp}.csv"'},
+    )
 
 
 @app.get("/api/session/<int:sid>")

@@ -12,8 +12,52 @@ import os
 import sqlite3
 from datetime import datetime
 
-from . import gait
+from . import gait, state
 from .state import DB_PATH, HEALTH_DIR
+
+
+def session_quality(metrics):
+    """Derive a non-clinical data-quality badge from one session's metrics.
+
+    The badge reports how trustworthy the *measurement* is (not the person's
+    health): it combines the fraction of nominal frames that yielded a full
+    body, how much of the walk had usable depth, and whether enough steps were
+    observed. Thresholds mirror the "数据不足" branch of :func:`make_report`.
+
+    Returns ``{"level": "good"|"fair"|"poor", "label": str, "reasons": [...],
+    "frame_ratio": float, "depth_ratio": float|None}`` and never raises.
+    """
+    m = metrics or {}
+    reasons = []
+    try:
+        frame_ratio = float(m.get("frame_ratio", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        frame_ratio = 0.0
+    frames = int(m.get("frames", 0) or 0)
+    depth_frames = int(m.get("depth_frames", 0) or 0)
+    depth_ratio = round(depth_frames / frames, 2) if frames else None
+    steps = int(m.get("step_count", 0) or 0)
+
+    if frame_ratio < 0.35:
+        reasons.append(f"有效帧仅 {round(frame_ratio * 100)}%，人体未持续完整入镜")
+    elif frame_ratio < 0.6:
+        reasons.append(f"有效帧 {round(frame_ratio * 100)}%，部分时间身体出框")
+    if depth_ratio is not None and depth_ratio < 0.5:
+        reasons.append(f"深度覆盖 {round(depth_ratio * 100)}%，米制步长可能缺失")
+    if steps < 2:
+        reasons.append("未形成连续步行（步数 < 2）")
+
+    if frame_ratio < 0.35 or steps < 2:
+        level, label = "poor", "差 · 建议重测"
+    elif frame_ratio < 0.6 or (depth_ratio is not None and depth_ratio < 0.5):
+        level, label = "fair", "一般 · 可用作趋势"
+    else:
+        level, label = "good", "良好"
+    if not reasons:
+        reasons.append("有效帧与深度覆盖充足，可用于趋势观察")
+    return {"level": level, "label": label, "reasons": reasons,
+            "frame_ratio": round(frame_ratio, 2),
+            "depth_ratio": depth_ratio}
 
 
 def load_latest_result():
@@ -49,6 +93,7 @@ def load_latest_result():
         "session_id": sid,
         "ts": ts,
         "metrics": metrics,
+        "quality": session_quality(metrics),
         "report": report,
         "tips": tips,
         "risk": risk,
@@ -223,10 +268,12 @@ def save_session(ts, metrics, report, tips, risk, pose, gait, json_name):
 
 def row_to_latest(row):
     d = dict(row)
+    metrics = json.loads(d["metrics"])
     return {
         "session_id": d["id"],
         "ts": d["ts"],
-        "metrics": json.loads(d["metrics"]),
+        "metrics": metrics,
+        "quality": session_quality(metrics),
         "report": d["report"],
         "tips": json.loads(d["tips"]),
         "risk": d["risk"],
@@ -235,3 +282,70 @@ def row_to_latest(row):
         "json": d["json"],
     }
 
+
+
+def recent_sessions(limit=200):
+    """Return up to ``limit`` sessions, newest first, as plain dicts.
+
+    Used by the trend chart and CSV export. Column-level fields come straight
+    from the table; the full metrics JSON is parsed for the depth/quality
+    fields that have no dedicated column.
+    """
+    init_db()
+    with sqlite3.connect(DB_PATH) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            "SELECT * FROM sessions ORDER BY id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            metrics = json.loads(d.get("metrics") or "{}")
+        except ValueError:
+            metrics = {}
+        out.append({
+            "session_id": d["id"],
+            "ts": d["ts"],
+            "risk": d["risk"],
+            "cadence_spm": d.get("cadence"),
+            "symmetry_pct": d.get("symmetry"),
+            "distance_m": d.get("distance_m"),
+            "step_length_m": d.get("step_length_m"),
+            "step_count": d.get("step_count"),
+            "duration_s": d.get("duration"),
+            "frames": d.get("frames"),
+            "depth": bool(d.get("depth")),
+            "frame_ratio": metrics.get("frame_ratio"),
+            "depth_frames": metrics.get("depth_frames"),
+            "quality": session_quality(metrics),
+        })
+    return out
+
+
+# Columns exported to CSV, in order. Keys match recent_sessions(); nested
+# quality fields are flattened.
+CSV_COLUMNS = ["ts", "risk", "quality", "frame_ratio", "depth", "step_count",
+               "duration_s", "cadence_spm", "symmetry_pct", "distance_m",
+               "step_length_m", "frames", "depth_frames", "session_id"]
+
+
+def sessions_csv(limit=200):
+    """Render recent sessions (oldest first) as a CSV byte string."""
+    import csv
+    import io
+    rows = list(reversed(recent_sessions(limit)))
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(CSV_COLUMNS)
+    for r in rows:
+        q = r.get("quality") or {}
+        writer.writerow([
+            r.get("ts"), r.get("risk"), q.get("label"),
+            r.get("frame_ratio"), int(bool(r.get("depth"))),
+            r.get("step_count"), r.get("duration_s"), r.get("cadence_spm"),
+            r.get("symmetry_pct"), r.get("distance_m"),
+            r.get("step_length_m"), r.get("frames"), r.get("depth_frames"),
+            r.get("session_id"),
+        ])
+    return buf.getvalue()

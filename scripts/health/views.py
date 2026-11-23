@@ -40,6 +40,20 @@ h3{margin:14px 0 6px;font-size:15px;color:#ddd}
 #tips li{margin:3px 0}
 .hist td{font-size:12px}
 .hist button{font-size:12px;padding:5px 8px;margin:0}
+.qbadge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;
+  font-weight:600;white-space:nowrap}
+.qgood{background:#14402c;color:#6ed6a8;border:1px solid #1f6b48}
+.qfair{background:#3d3110;color:#f2c069;border:1px solid #7a5e1c}
+.qpoor{background:#42161a;color:#ff8b93;border:1px solid #7c2730}
+.qreasons{font-size:12px;color:#aab;line-height:1.5;margin:6px 0 0}
+.trendcard{margin-top:16px}
+.trendhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.trendhead h3{margin:0}
+.trendhead select{background:#111;color:#eee;border:1px solid #444;border-radius:6px;padding:4px 8px}
+.exportbtn{background:#36c;color:#fff;font-size:13px;padding:8px 14px;margin:0}
+canvas#trend{width:100%;height:260px;background:#141416;border-radius:8px;margin-top:10px}
+.trendstats{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:#bbb;margin-top:8px}
+.trendstats b{color:#eee}
 </style></head><body>
 <h1>固定健康站 <small>· 机器人停稳 + D455 彩色/深度 + MediaPipe</small></h1>
 <div class="grid">
@@ -78,6 +92,8 @@ h3{margin:14px 0 6px;font-size:15px;color:#ddd}
     </table>
     <h3>健康报告</h3>
     <div id="risk">风险等级：-</div>
+    <div style="margin:6px 0"><span id="quality" class="qbadge" style="display:none"></span></div>
+    <div id="quality_reasons" class="qreasons"></div>
     <div id="report">还没有报告。</div>
     <h3>健康建议</h3>
     <ul id="tips"><li>采集后自动生成。</li></ul>
@@ -91,7 +107,24 @@ h3{margin:14px 0 6px;font-size:15px;color:#ddd}
 </div>
 <div class="card" style="margin-top:16px">
   <h3 style="margin-top:0">历史记录（已保存到 SQLite）</h3>
-  <table class="hist"><thead><tr><td>时间</td><td>风险</td><td>步数</td><td>步频</td><td>对称性</td><td></td></tr></thead><tbody id="history"></tbody></table>
+  <table class="hist"><thead><tr><td>时间</td><td>数据质量</td><td>风险</td><td>步数</td><td>步频</td><td>对称性</td><td></td></tr></thead><tbody id="history"></tbody></table>
+</div>
+<div class="card trendcard">
+  <div class="trendhead">
+    <h3 style="margin-top:0">趋势概览</h3>
+    <label style="font-size:13px;color:#bbb">近
+      <select id="trend_days">
+        <option value="7">7</option>
+        <option value="30" selected>30</option>
+        <option value="90">90</option>
+        <option value="365">365</option>
+      </select> 天
+    </label>
+    <a href="/api/export.csv" download><button class="exportbtn" type="button">导出 CSV</button></a>
+    <a href="/history" style="font-size:13px;color:#7ab">完整趋势页 →</a>
+  </div>
+  <canvas id="trend" width="900" height="260"></canvas>
+  <div class="trendstats" id="trend_stats"><small>采集后这里显示步长 / 步频 / 对称性的变化。</small></div>
 </div>
 <script>
 async function prepare(){
@@ -101,9 +134,10 @@ async function prepare(){
 async function startCapture(){
   await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({duration:10})});
   document.getElementById('msg').textContent='采集中，请自然走几步...';
+  captureActive=true;
   poll();
 }
-async function stopCapture(){ await fetch('/api/stop',{method:'POST'}); }
+async function stopCapture(){ await fetch('/api/stop',{method:'POST'}); captureActive=false; loadTrend(); }
 async function aim(){
   const r=await fetch('/api/aim',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:2.6})});
   const j=await r.json();
@@ -129,6 +163,17 @@ async function toggleFollow(){
   poll();
 }
 function set(id,v){ document.getElementById(id).textContent=v; }
+const QCLASS={good:'qgood',fair:'qfair',poor:'qpoor'};
+function renderQuality(q){
+  const badge=document.getElementById('quality');
+  const reasons=document.getElementById('quality_reasons');
+  if(!q || !q.level){ badge.style.display='none'; reasons.textContent=''; return; }
+  badge.style.display='inline-block';
+  badge.className='qbadge '+(QCLASS[q.level]||'qfair');
+  badge.textContent='数据质量：'+(q.label||q.level);
+  badge.title=(q.reasons||[]).join('；');
+  reasons.textContent=(q.reasons||[]).join('；');
+}
 let lastSession=null;
 function renderLatest(l){
   if(!l || !l.metrics) return;
@@ -145,6 +190,7 @@ function renderLatest(l){
   set('m_step',m.step_length_norm);
   set('m_sway',m.sway_norm);
   if(l.risk) document.getElementById('risk').textContent='风险等级：'+l.risk;
+  renderQuality(l.quality);
   if(l.report) document.getElementById('report').textContent=l.report;
   if(l.tips){
     const ul=document.getElementById('tips'); ul.innerHTML='';
@@ -161,7 +207,19 @@ async function loadHistory(){
     const tb=document.getElementById('history'); tb.innerHTML='';
     for(const s of j.sessions){
       const tr=document.createElement('tr');
-      tr.innerHTML='<td>'+s.ts+'</td><td>'+s.risk+'</td><td>'+s.metrics.step_count+'</td><td>'+s.metrics.cadence_spm+'</td><td>'+s.metrics.knee_symmetry_pct+'%</td><td><button onclick="loadSession('+s.session_id+')">查看</button></td>';
+      const q=s.quality||{};
+      const qcell=document.createElement('td');
+      const pill=document.createElement('span');
+      pill.className='qbadge '+(QCLASS[q.level]||'qfair');
+      pill.textContent=q.label||'-';
+      pill.title=(q.reasons||[]).join('；');
+      qcell.appendChild(pill);
+      const cells=[s.ts,null,s.risk,s.metrics.step_count,s.metrics.cadence_spm,s.metrics.knee_symmetry_pct+'%'];
+      tr.innerHTML='<td>'+s.ts+'</td><td></td><td>'+s.risk+'</td><td>'+s.metrics.step_count+'</td><td>'+s.metrics.cadence_spm+'</td><td>'+s.metrics.knee_symmetry_pct+'%</td>';
+      tr.children[1].appendChild(pill);
+      const view=document.createElement('td');
+      const btn=document.createElement('button'); btn.textContent='查看';
+      btn.onclick=()=>loadSession(s.session_id); view.appendChild(btn); tr.appendChild(view);
       tb.appendChild(tr);
     }
   }catch(e){}
@@ -173,11 +231,31 @@ async function loadSession(id){
   }catch(e){}
 }
 let pollTimer=null;
+let captureActive=false;
+let pageVisible=!document.hidden;
+document.addEventListener('visibilitychange',()=>{
+  pageVisible=!document.hidden;
+  const live=document.getElementById('live');
+  if(pageVisible){
+    // Resume: restart the stream and an immediate poll instead of waiting.
+    if(live.dataset.ready==='1'){ live.dataset.ready='0'; }
+    schedulePoll(0);
+  }else{
+    // Hidden tab: stop the MJPEG stream (frees camera bandwidth) and halt polls.
+    live.dataset.ready='0'; live.removeAttribute('src');
+    clearTimeout(pollTimer);
+  }
+});
+function schedulePoll(delay){
+  clearTimeout(pollTimer);
+  pollTimer=setTimeout(poll, delay);
+}
 async function poll(){
+  if(!pageVisible){ schedulePoll(1200); return; }
   try{
     const r=await fetch('/api/status'); const j=await r.json();
     const live=document.getElementById('live');
-    if(!live.src || live.dataset.ready!=='1'){
+    if(pageVisible && (!live.src || live.dataset.ready!=='1')){
       live.src=(j.source||'http://127.0.0.1:8080/stream/head').replace('/snapshot/head','/stream/head');
       live.dataset.ready='1';
     }
@@ -197,11 +275,41 @@ async function poll(){
     bf.classList.toggle('on',following);
     if(j.follow_message) document.getElementById('follow_msg').textContent=j.follow_message;
     if(j.latest) renderLatest(j.latest);
+    // A capture just finished when the server flips running back to false.
+    if(captureActive && !j.running){ captureActive=false; loadTrend(); }
   }catch(e){}
-  clearTimeout(pollTimer);
-  pollTimer=setTimeout(poll, 1200);
+  // Poll faster while a capture is actually running, slower when idle.
+  schedulePoll(captureActive ? 800 : 1500);
 }
-poll(); loadHistory();
+
+async function loadTrend(){
+  const days=document.getElementById('trend_days').value;
+  let rows=[];
+  try{ rows=(await (await fetch('/api/history/trend?days='+days)).json()).sessions||[]; }catch(e){ return; }
+  const canvas=document.getElementById('trend'), ctx=canvas.getContext('2d');
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const vals=rows.map(x=>Number(x.step_length_m)).filter(v=>isFinite(v));
+  if(vals.length){
+    const max=Math.max(0.2,...vals), min=Math.min(0,...vals);
+    ctx.strokeStyle='#78c6a3'; ctx.lineWidth=3; ctx.beginPath();
+    vals.forEach((v,i)=>{const x=30+i*(canvas.width-60)/Math.max(1,vals.length-1), y=canvas.height-30-(v-min)/(max-min||1)*(canvas.height-60); i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+    ctx.stroke();
+  }else{
+    ctx.fillStyle='#777'; ctx.font='14px system-ui';
+    ctx.fillText('所选区间内还没有带深度步长的采集。', 24, canvas.height/2);
+  }
+  const mean=a=>a.length? (a.reduce((s,v)=>s+Number(v||0),0)/a.length):null;
+  const cad=rows.map(x=>x.cadence_spm).filter(v=>isFinite(v));
+  const sym=rows.map(x=>x.symmetry_pct).filter(v=>isFinite(v));
+  const mc=mean(cad), ms=mean(sym);
+  document.getElementById('trend_stats').innerHTML =
+    '<span>采集次数 <b>'+rows.length+'</b></span>'+
+    '<span>平均步长 <b>'+(mean(vals)!=null?mean(vals).toFixed(2)+' m':'—')+'</b></span>'+
+    '<span>平均步频 <b>'+(mc!=null?mc.toFixed(0)+' 步/分':'—')+'</b></span>'+
+    '<span>平均膝对称偏差 <b>'+(ms!=null?ms.toFixed(1)+' %':'—')+'</b></span>';
+}
+document.getElementById('trend_days').addEventListener('change',loadTrend);
+poll(); loadHistory(); loadTrend();
 </script></body></html>
 """
 
@@ -214,19 +322,65 @@ body{font:15px system-ui;background:#151719;color:#edf0f1;margin:20px}
 header{display:flex;justify-content:space-between;align-items:center;gap:12px}a{color:#89c7b2}
 table{border-collapse:collapse;width:100%;margin-top:18px}td,th{text-align:left;border-bottom:1px solid #444;padding:9px}
 canvas{width:min(100%,900px);height:320px;background:#202326;margin-top:16px}
-</style></head><body><header><h1>步态记录</h1><a href="/">返回健康站</a></header>
-<label>显示天数 <select id="days"><option>7</option><option selected>30</option><option>90</option><option>365</option></select></label>
+.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:14px}
+.bar select{background:#111;color:#eee;border:1px solid #444;border-radius:6px;padding:5px 9px}
+.exportbtn{background:#36c;color:#fff;font-size:14px;padding:8px 16px;border:0;border-radius:8px;
+  text-decoration:none;cursor:pointer}
+.qbadge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.qgood{background:#14402c;color:#6ed6a8;border:1px solid #1f6b48}
+.qfair{background:#3d3110;color:#f2c069;border:1px solid #7a5e1c}
+.qpoor{background:#42161a;color:#ff8b93;border:1px solid #7c2730}
+.stats{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:#bbb;margin-top:10px}
+.stats b{color:#eee}
+</style></head><body><header><h1>步态记录</h1>
+<a class="exportbtn" href="/api/export.csv" download>导出 CSV</a>
+<a href="/">返回健康站</a></header>
+<div class="bar"><label>显示天数
+<select id="days"><option>7</option><option selected>30</option><option>90</option><option>365</option></select></label>
+<span id="stats" class="stats"></span></div>
 <canvas id="trend" width="900" height="320"></canvas>
-<table><thead><tr><th>时间</th><th>步长</th><th>风险</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th>时间</th><th>数据质量</th><th>步长</th><th>步频(步/分)</th><th>膝对称偏差(%)</th><th>风险</th></tr></thead><tbody id="rows"></tbody></table>
 <script>
+const QCLASS={good:'qgood',fair:'qfair',poor:'qpoor'};
+const fmt=(v,unit)=>{const n=Number(v);return isFinite(n)?n+(unit||''):'—';};
 async function load(){
  const data=await (await fetch('/api/history/trend?days='+document.getElementById('days').value)).json();
  const rows=data.sessions||[], canvas=document.getElementById('trend'), ctx=canvas.getContext('2d');
- ctx.clearRect(0,0,canvas.width,canvas.height); ctx.strokeStyle='#78c6a3'; ctx.lineWidth=3;
- const vals=rows.map(x=>Number(x.step_length_m)), max=Math.max(0.2,...vals), min=Math.min(0,...vals);
- if(vals.length){ctx.beginPath(); vals.forEach((v,i)=>{const x=30+i*(canvas.width-60)/Math.max(1,vals.length-1), y=canvas.height-30-(v-min)/(max-min||1)*(canvas.height-60); i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke()}
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ const vals=rows.map(x=>Number(x.step_length_m)).filter(v=>isFinite(v));
+ ctx.strokeStyle='#78c6a3'; ctx.lineWidth=3;
+ if(vals.length){
+   const max=Math.max(0.2,...vals), min=Math.min(0,...vals);
+   ctx.beginPath(); vals.forEach((v,i)=>{const x=30+i*(canvas.width-60)/Math.max(1,vals.length-1),
+     y=canvas.height-30-(v-min)/(max-min||1)*(canvas.height-60); i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();
+ }else{
+   ctx.fillStyle='#888'; ctx.font='15px system-ui';
+   ctx.fillText('所选区间内还没有带深度步长的采集。',24,canvas.height/2);
+ }
+ const mean=a=>a.length?(a.reduce((s,v)=>s+Number(v||0),0)/a.length):null;
+ const cad=rows.map(x=>x.cadence_spm).filter(v=>isFinite(Number(v)));
+ const mc=mean(cad), ms=mean(rows.map(x=>x.symmetry_pct).filter(v=>isFinite(Number(v))));
+ document.getElementById('stats').innerHTML =
+   '<span>采集 <b>'+rows.length+'</b> 次</span>'+
+   '<span>平均步长 <b>'+(mean(vals)!=null?mean(vals).toFixed(2)+' m':'—')+'</b></span>'+
+   '<span>平均步频 <b>'+(mc!=null?mc.toFixed(0):'—')+'</b></span>'+
+   '<span>平均对称偏差 <b>'+(ms!=null?ms.toFixed(1)+' %':'—')+'</b></span>';
  const body=document.getElementById('rows'); body.replaceChildren();
- for(const item of rows.slice().reverse()){const tr=document.createElement('tr');for(const val of [item.ts,item.step_length_m+' m',item.risk]){const td=document.createElement('td');td.textContent=val;tr.appendChild(td)}body.appendChild(tr)}
+ for(const item of rows.slice().reverse()){
+   const tr=document.createElement('tr');
+   const td=(txt)=>{const t=document.createElement('td');t.textContent=txt;tr.appendChild(t);return t;};
+   td(item.ts);
+   const q=item.quality||{}, qc=document.createElement('td'), pill=document.createElement('span');
+   if(q.level){pill.className='qbadge '+(QCLASS[q.level]||'qfair');pill.textContent=q.label||q.level;
+     pill.title=(q.reasons||[]).join('；');}
+   else{pill.textContent='—';}
+   qc.appendChild(pill); tr.appendChild(qc);
+   td(fmt(item.step_length_m,' m'));
+   td(fmt(item.cadence_spm));
+   td(fmt(item.symmetry_pct));
+   td(item.risk||'—');
+   body.appendChild(tr);
+ }
 }
 document.getElementById('days').addEventListener('change',load);load();
 </script></body></html>"""

@@ -405,6 +405,50 @@ def test_health_gait_pipeline():
     _, _, bad_risk = store.make_report(bad)
     good.append(check("weak capture labelled insufficient",
                       bad_risk, "数据不足"))
+
+    # Quality badge thresholds.
+    good.append(check("quality good",
+                      store.session_quality(
+                          {"frame_ratio": 0.9, "frames": 40,
+                           "depth_frames": 38, "step_count": 8})["level"],
+                      "good"))
+    good.append(check("quality fair",
+                      store.session_quality(
+                          {"frame_ratio": 0.5, "frames": 20,
+                           "depth_frames": 8, "step_count": 4})["level"],
+                      "fair"))
+    good.append(check("quality poor",
+                      store.session_quality(
+                          {"frame_ratio": 0.2, "frames": 8,
+                           "depth_frames": 2, "step_count": 1})["level"],
+                      "poor"))
+
+    # CSV export against an isolated temp DB (never touches real data/).
+    import os
+    import tempfile
+    tmp_db = os.path.join(tempfile.mkdtemp(), "t_health.db")
+    real_db = store.DB_PATH
+    store.DB_PATH = tmp_db
+    try:
+        store.init_db()
+        metrics = {"frame_ratio": 0.9, "frames": 36, "depth_frames": 34,
+                   "step_count": 8, "duration_s": 10, "cadence_spm": 90,
+                   "knee_symmetry_pct": 5, "distance_m": 2.0,
+                   "step_length_m": 0.5, "depth_used": True}
+        report, tips, risk = store.make_report(metrics)
+        store.save_session("20990101_000000", metrics, report, tips, risk,
+                           None, None, "metrics_x.json")
+        rows = store.recent_sessions()
+        good.append(check("export row count", len(rows), 1))
+        good.append(check("export row has quality",
+                          rows[0]["quality"]["level"], "good"))
+        csv_text = store.sessions_csv()
+        good.append(check("csv header present",
+                          csv_text.splitlines()[0].startswith("ts,risk,"), True))
+        good.append(check("csv has one data row",
+                          len(csv_text.strip().splitlines()), 2))
+    finally:
+        store.DB_PATH = real_db
     return all(good)
 
 

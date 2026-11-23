@@ -143,6 +143,7 @@ def run_capture(source, duration, fps):
             "session_id": session_id,
             "ts": ts,
             "metrics": metrics,
+            "quality": store.session_quality(metrics),
             "report": report,
             "tips": tips,
             "risk": risk,
