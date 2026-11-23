@@ -339,11 +339,80 @@ def test_head_authority():
     return all(good)
 
 
+def test_health_gait_pipeline():
+    """Offline gait math on a synthetic oscillating walk (no camera/robot).
+
+    Locks the pure health.gait functions that previously had no offline
+    coverage: depth sampling, metric analysis on body-frame foot motion, the
+    empty/short-input guards, and the rule-based (non-clinical) report.
+    """
+    import numpy as np
+    from health import gait, store
+    good = []
+
+    # depth_patch: median in a window, NaN when empty/out of range.
+    depth = (np.ones((20, 20), dtype=np.uint16) * 2000)  # 2.0 m at scale .001
+    z = gait.depth_patch(depth, 10, 10, radius=3, scale=0.001)
+    good.append(check("depth_patch median", round(z, 3), 2.0))
+    good.append(check("depth_patch nan on none",
+                      np.isnan(gait.depth_patch(None, 0, 0)), True))
+
+    fps, n = 40, 40
+    series = []
+    for i in range(n):
+        phase = 2 * np.pi * i / float(fps)  # 1 Hz gait
+        series.append({
+            "t": round(i / fps, 3),
+            "knee_l": 120 + 30 * np.sin(phase),
+            "knee_r": 120 + 30 * np.sin(phase + np.pi),
+            "hip_l": 170 + 5 * np.sin(phase),
+            "hip_r": 170 + 5 * np.sin(phase + np.pi),
+            "trunk": 2 + 1.5 * np.sin(phase * 0.5),
+            "ankle_ly": 0.5 + 0.08 * np.sin(phase),
+            "ankle_ry": 0.5 + 0.08 * np.sin(phase + np.pi),
+            "ankle_lx": 0.0, "ankle_rx": 0.0,
+            "hip_x": 0.02 * np.sin(phase * 0.5),
+            "dist_m": 2.0, "hip_x_m": 0.0,
+            "foot_l_z": 2.0, "foot_r_z": 2.0,
+            "foot_l_x": 0.0, "foot_r_x": 0.0, "hip_z_m": 2.0,
+            "bf_l": 0.15 * np.sin(phase),
+            "bf_r": 0.15 * np.sin(phase + np.pi),
+            "bf_valid": True,
+        })
+    m = gait.analyze(series, n / fps, fps)
+    good.append(check("analyze returns metrics", m is not None, True))
+    good.append(check("all frames accepted", m["frames"], n))
+    good.append(check("frame ratio", m["frame_ratio"], 1.0))
+    good.append(check("depth used", m["depth_used"], True))
+    good.append(check("body-frame detector", m["step_detector"],
+                      "depth_body_frame"))
+    # 40 frames at 1 Hz with two feet => peaks on both foot signals, >0 steps.
+    good.append(check("steps detected (>0)", m["step_count"] > 0, True))
+    good.append(check("metric step length finite",
+                      isinstance(m["step_length_m"], (int, float)), True))
+
+    # Guard: empty series yields None; metric metrics flag insufficient depth.
+    good.append(check("empty analyze None", gait.analyze([], 5, 10), None))
+    shallow = gait.metric_depth_metrics([{"dist_m": np.nan}] * 3)
+    good.append(check("shallow depth not used", shallow["depth_used"], False))
+
+    # Report must stay non-clinical and flag the insufficient-data branch.
+    _, _, risk = store.make_report(m)
+    good.append(check("report risk in label set",
+                      risk in ("低", "中", "高", "数据不足"), True))
+    bad = {"step_count": 0, "duration_s": 1.0, "frame_ratio": 0.1,
+           "depth_used": False}
+    _, _, bad_risk = store.make_report(bad)
+    good.append(check("weak capture labelled insufficient",
+                      bad_risk, "数据不足"))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
                test_track_manager_state(), test_track_manager_concurrency(),
-               test_head_authority()]
+               test_head_authority(), test_health_gait_pipeline()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

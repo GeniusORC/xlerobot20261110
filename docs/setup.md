@@ -473,20 +473,26 @@ If no full body is detected, the page reports “没有检测到完整人体”.
 A static-image pipeline test with MediaPipe's sample `pose.jpg` produced
 15 valid frames, knee/hip/trunk metrics, a pose overlay and a gait plot.
 
-## 14. Desktop health-station app (no 8084)
+## 14. Health-station web service (port 8084)
 
-`scripts/health_station_app.py` is the GUI version; it does not need port 8084:
+The health station is web-only. `scripts/health_station_web.py` is a thin shim
+that starts the Flask app implemented in the `scripts/health/` package:
 
 ```bash
 source scripts/env.sh voice
-python scripts/health_station_app.py
+python scripts/health_station_web.py --port 8084
+# open http://127.0.0.1:8084/
 ```
 
-Or launch from the application menu: **XLeRobot 固定健康站**
-(desktop entry installed at `~/.local/share/applications/xlerobot-health.desktop`).
+The application-menu entry **XLeRobot 固定健康站**
+(`~/.local/share/applications/xlerobot-health.desktop`) opens that page in the
+browser. The earlier Tk desktop app was removed; the web service is the single
+supported UI.
 
-- Tk window with live camera, pose overlay, progress and metrics.
-- Buttons: 准备（停车） / 开始采集 10 秒 / 停止 / 打开结果文件夹.
+- Package layout: `gait` (pure, offline-tested geometry/analysis), `source`
+  (camera frames), `motion` (head/base clients), `pose` (MediaPipe, auto-framing,
+  idle tracking), `capture` (timed capture loop), `store` (SQLite + report),
+  `views` (HTML), `app` (routes/wiring), `state` (shared runtime state).
 - Defaults to `http://127.0.0.1:8080/snapshot/head` and automatically uses the
   depth-packed endpoint; `--source realsense:333422300185` opens the D455
   directly (stop `camera_web.py` first, single owner).
@@ -494,6 +500,8 @@ Or launch from the application menu: **XLeRobot 固定健康站**
 - Saves `pose_*.png`, `gait_*.png`, `metrics_*.json` under `data/health/`
   and writes the session to `health.db`.
 - Uses `models/pose_landmarker_lite.task` and MediaPipe Tasks.
+- Head motion goes through the single-owner head lease (owner `health`), so it
+  cannot fight the face tracker or manual teleop for the same servos.
 
 ## 15. LLM chat backend
 
@@ -595,11 +603,11 @@ http://127.0.0.1:8080/snapshot/head
 http://127.0.0.1:8080/snapshot/head_depth
 ```
 
-The health station uses `/snapshot/head`. The desktop health app can use the
+The health station uses `/snapshot/head`. The web service can instead open the
 D455 directly with:
 
 ```bash
-python scripts/health_station_app.py --source realsense:333422300185
+python scripts/health_station_web.py --source realsense:333422300185
 ```
 
 In that mode, stop `camera_web.py` first (single D455 owner).
@@ -932,11 +940,10 @@ source scripts/env.sh voice
 python scripts/health_station_web.py --port 8084 --follow --follow-distance 1.0
 ```
 
-or in the UI: set **目标距离** and press **采集时跟随**, then **开始采集 10 秒**.
+or in the web UI: set **目标距离** and press **采集时跟随**, then **开始采集 10 秒**.
 The button shows the effective standoff (e.g. `1.5 m`), not the requested one.
-The Tk desktop app (`health_station_app.py`) has the same **采集时跟随** checkbox
-and **目标距离** spinbox, plus the matching `--follow` / `--follow-distance`
-flags.
+The same **采集时跟随** control and **目标距离** field are available on the web
+page, with matching `--follow` / `--follow-distance` command-line flags.
 
 Recommended sequence:
 

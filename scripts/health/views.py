@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Server-rendered HTML for the fixed health station (capture + history pages).
+
+Kept as plain strings (mirroring chat_page.py / control_page.py) so the view can
+be edited without touching capture, motion or persistence code. The pages are
+the web-only UI; the former Tk desktop client was removed.
+"""
+
+
+HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8"><title>固定健康站</title>
+<style>
+body{background:#111;color:#eee;font-family:system-ui,sans-serif;margin:0;padding:18px}
+h1{font-size:22px;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:1.05fr 1fr;gap:16px}
+.card{background:#1d1d1f;border-radius:12px;padding:16px}
+button{font-size:17px;padding:13px 18px;margin:5px;border:0;border-radius:10px;cursor:pointer}
+.prep{background:#36c;color:#fff}.start{background:#2a8;color:#fff}.stop{background:#d33;color:#fff}
+.aim{background:#963;color:#fff}.track{background:#3a7;color:#fff}
+.track.on{background:#0a5}.follow{background:#357;color:#fff}
+.follow.on{background:#08c}
+.followrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0}
+.followrow label{font-size:13px;color:#ccc;display:flex;align-items:center;
+  gap:4px;white-space:nowrap}
+.followrow input{width:62px;background:#111;color:#eee;border:1px solid #444;
+  border-radius:4px;padding:2px 4px}
+button:disabled{opacity:.5;cursor:default}
+img{width:100%;background:#000;border-radius:8px;margin-top:8px}
+#bar{height:10px;background:#333;border-radius:5px;overflow:hidden;margin:10px 0}
+#fill{height:100%;width:0;background:#2a8;transition:width .2s}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td{padding:5px;border-bottom:1px solid #333}
+td:first-child{color:#aaa;width:55%}
+#msg{font-size:13px;color:#9c9}
+small{color:#888}
+h3{margin:14px 0 6px;font-size:15px;color:#ddd}
+#risk{font-size:14px;margin-bottom:6px}
+#report{font-size:13px;line-height:1.6;white-space:pre-wrap;color:#ddd;background:#151517;border-radius:8px;padding:10px}
+#tips{margin:6px 0 0 18px;padding:0;font-size:13px;line-height:1.6;color:#ccc}
+#tips li{margin:3px 0}
+.hist td{font-size:12px}
+.hist button{font-size:12px;padding:5px 8px;margin:0}
+</style></head><body>
+<h1>固定健康站 <small>· 机器人停稳 + D455 彩色/深度 + MediaPipe</small></h1>
+<div class="grid">
+  <div class="card">
+    <button class="prep" onclick="prepare()">准备（停车）</button>
+    <button class="start" onclick="startCapture()">开始采集 10 秒</button>
+    <button class="stop" onclick="stopCapture()">停止</button>
+    <button class="aim" onclick="aim()">自动取景（走到 2–3 米）</button>
+    <button id="btn_track" class="track" onclick="toggleTrack()">头部跟随：关</button>
+    <div class="followrow">
+      <button id="btn_follow" class="follow" onclick="toggleFollow()">采集时跟随：关</button>
+      <label>目标距离
+        <input id="follow_dist" type="number" min="0.5" max="4" step="0.1" value="1.0">
+        m
+      </label>
+    </div>
+    <div id="track_msg" style="font-size:13px;color:#9cf;margin:6px 0">机器人未连接时仅能采集，不能自动取景。</div>
+    <div id="follow_msg" style="font-size:13px;color:#9c9;margin:6px 0"></div>
+    <div id="bar"><div id="fill"></div></div>
+    <div id="msg">请让老人站在头部相机前，露出全身；距离 2–3 米。</div>
+    <img id="live" src="">
+    <small>实时头部相机 D455（彩色 + 对齐深度）</small>
+    <table id="metrics">
+      <tr><td>状态</td><td id="m_status">未开始</td></tr>
+      <tr><td>当前距离（米）</td><td id="m_live_dist">-</td></tr>
+      <tr><td>步数</td><td id="m_steps">-</td></tr>
+      <tr><td>步频 (步/分)</td><td id="m_cadence">-</td></tr>
+      <tr><td>左/右膝平均角</td><td id="m_knee">-</td></tr>
+      <tr><td>左/右膝活动范围</td><td id="m_krange">-</td></tr>
+      <tr><td>躯干平均/波动角</td><td id="m_trunk">-</td></tr>
+      <tr><td>膝对称性</td><td id="m_sym">-</td></tr>
+      <tr><td>站位距离（米，深度）</td><td id="m_dist">-</td></tr>
+      <tr><td>步长（米，深度估算）</td><td id="m_step_m">-</td></tr>
+      <tr><td>步长（归一化）</td><td id="m_step">-</td></tr>
+      <tr><td>重心摆动（归一化）</td><td id="m_sway">-</td></tr>
+    </table>
+    <h3>健康报告</h3>
+    <div id="risk">风险等级：-</div>
+    <div id="report">还没有报告。</div>
+    <h3>健康建议</h3>
+    <ul id="tips"><li>采集后自动生成。</li></ul>
+  </div>
+  <div class="card">
+    <strong>采集结果</strong>
+    <div id="results"><small>还没有结果</small></div>
+    <img id="pose" style="display:none">
+    <img id="gait" style="display:none">
+  </div>
+</div>
+<div class="card" style="margin-top:16px">
+  <h3 style="margin-top:0">历史记录（已保存到 SQLite）</h3>
+  <table class="hist"><thead><tr><td>时间</td><td>风险</td><td>步数</td><td>步频</td><td>对称性</td><td></td></tr></thead><tbody id="history"></tbody></table>
+</div>
+<script>
+async function prepare(){
+  await fetch('/api/prepare',{method:'POST'});
+  document.getElementById('msg').textContent='机器人已停稳，请站到相机前。';
+}
+async function startCapture(){
+  await fetch('/api/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({duration:10})});
+  document.getElementById('msg').textContent='采集中，请自然走几步...';
+  poll();
+}
+async function stopCapture(){ await fetch('/api/stop',{method:'POST'}); }
+async function aim(){
+  const r=await fetch('/api/aim',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:2.6})});
+  const j=await r.json();
+  if(j.error) document.getElementById('track_msg').textContent=j.error;
+  else poll();
+}
+let tracking=false;
+async function toggleTrack(){
+  tracking=!tracking;
+  await fetch('/api/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:tracking})});
+  const b=document.getElementById('btn_track');
+  b.textContent='头部跟随：'+(tracking?'开':'关');
+  b.classList.toggle('on',tracking);
+}
+let following=false;
+async function toggleFollow(){
+  following=!following;
+  const d=parseFloat(document.getElementById('follow_dist').value)||1.0;
+  await fetch('/api/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:following,distance:d})});
+  const b=document.getElementById('btn_follow');
+  b.textContent='采集时跟随：'+(following?d.toFixed(1)+' m':'关');
+  b.classList.toggle('on',following);
+  poll();
+}
+function set(id,v){ document.getElementById(id).textContent=v; }
+let lastSession=null;
+function renderLatest(l){
+  if(!l || !l.metrics) return;
+  const m=l.metrics;
+  set('m_status','完成 '+l.ts);
+  set('m_steps',m.step_count);
+  set('m_cadence',m.cadence_spm);
+  set('m_knee',m.knee_left_mean_deg+' / '+m.knee_right_mean_deg+' °');
+  set('m_krange',m.knee_left_range_deg+' / '+m.knee_right_range_deg+' °');
+  set('m_trunk',m.trunk_mean_deg+' / '+m.trunk_std_deg+' °');
+  set('m_sym',m.knee_symmetry_pct+' %');
+  set('m_dist', (m.distance_m!==null && m.distance_m!==undefined) ? m.distance_m+' m' : '无深度');
+  set('m_step_m', (m.step_length_m!==null && m.step_length_m!==undefined) ? m.step_length_m+' m' : '无深度');
+  set('m_step',m.step_length_norm);
+  set('m_sway',m.sway_norm);
+  if(l.risk) document.getElementById('risk').textContent='风险等级：'+l.risk;
+  if(l.report) document.getElementById('report').textContent=l.report;
+  if(l.tips){
+    const ul=document.getElementById('tips'); ul.innerHTML='';
+    for(const t of l.tips){ const li=document.createElement('li'); li.textContent=t; ul.appendChild(li); }
+  }
+  if(l.pose){ const p=document.getElementById('pose'); p.src='/files/'+l.pose+'?t='+Date.now(); p.style.display='block'; }
+  if(l.gait){ const g=document.getElementById('gait'); g.src='/files/'+l.gait+'?t='+Date.now(); g.style.display='block'; }
+  document.getElementById('results').innerHTML='<small>session: '+l.session_id+'<br>pose: '+l.pose+'<br>gait: '+l.gait+'<br>json: '+l.json+'</small>';
+  if(l.session_id!==lastSession){ lastSession=l.session_id; loadHistory(); }
+}
+async function loadHistory(){
+  try{
+    const r=await fetch('/api/history'); const j=await r.json();
+    const tb=document.getElementById('history'); tb.innerHTML='';
+    for(const s of j.sessions){
+      const tr=document.createElement('tr');
+      tr.innerHTML='<td>'+s.ts+'</td><td>'+s.risk+'</td><td>'+s.metrics.step_count+'</td><td>'+s.metrics.cadence_spm+'</td><td>'+s.metrics.knee_symmetry_pct+'%</td><td><button onclick="loadSession('+s.session_id+')">查看</button></td>';
+      tb.appendChild(tr);
+    }
+  }catch(e){}
+}
+async function loadSession(id){
+  try{
+    const r=await fetch('/api/session/'+id); const j=await r.json();
+    if(j.latest) renderLatest(j.latest);
+  }catch(e){}
+}
+let pollTimer=null;
+async function poll(){
+  try{
+    const r=await fetch('/api/status'); const j=await r.json();
+    const live=document.getElementById('live');
+    if(!live.src || live.dataset.ready!=='1'){
+      live.src=(j.source||'http://127.0.0.1:8080/stream/head').replace('/snapshot/head','/stream/head');
+      live.dataset.ready='1';
+    }
+    document.getElementById('fill').style.width=Math.round((j.progress||0)*100)+'%';
+    if(j.error) document.getElementById('msg').textContent=j.error;
+    if(j.track_message) document.getElementById('track_msg').textContent=j.track_message;
+    if(j.distance_m!==null && j.distance_m!==undefined)
+      document.getElementById('m_live_dist').textContent=j.distance_m+' m';
+    tracking=!!j.track;
+    const b=document.getElementById('btn_track');
+    b.textContent='头部跟随：'+(tracking?'开':'关');
+    b.classList.toggle('on',tracking);
+    following=!!j.follow;
+    const bf=document.getElementById('btn_follow');
+    const eff=Number(j.follow_target||j.follow_distance||1.0);
+    bf.textContent='采集时跟随：'+(following?eff.toFixed(1)+' m':'关');
+    bf.classList.toggle('on',following);
+    if(j.follow_message) document.getElementById('follow_msg').textContent=j.follow_message;
+    if(j.latest) renderLatest(j.latest);
+  }catch(e){}
+  clearTimeout(pollTimer);
+  pollTimer=setTimeout(poll, 1200);
+}
+poll(); loadHistory();
+</script></body></html>
+"""
+
+
+
+HISTORY_HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>步态历史</title><style>
+body{font:15px system-ui;background:#151719;color:#edf0f1;margin:20px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}a{color:#89c7b2}
+table{border-collapse:collapse;width:100%;margin-top:18px}td,th{text-align:left;border-bottom:1px solid #444;padding:9px}
+canvas{width:min(100%,900px);height:320px;background:#202326;margin-top:16px}
+</style></head><body><header><h1>步态记录</h1><a href="/">返回健康站</a></header>
+<label>显示天数 <select id="days"><option>7</option><option selected>30</option><option>90</option><option>365</option></select></label>
+<canvas id="trend" width="900" height="320"></canvas>
+<table><thead><tr><th>时间</th><th>步长</th><th>风险</th></tr></thead><tbody id="rows"></tbody></table>
+<script>
+async function load(){
+ const data=await (await fetch('/api/history/trend?days='+document.getElementById('days').value)).json();
+ const rows=data.sessions||[], canvas=document.getElementById('trend'), ctx=canvas.getContext('2d');
+ ctx.clearRect(0,0,canvas.width,canvas.height); ctx.strokeStyle='#78c6a3'; ctx.lineWidth=3;
+ const vals=rows.map(x=>Number(x.step_length_m)), max=Math.max(0.2,...vals), min=Math.min(0,...vals);
+ if(vals.length){ctx.beginPath(); vals.forEach((v,i)=>{const x=30+i*(canvas.width-60)/Math.max(1,vals.length-1), y=canvas.height-30-(v-min)/(max-min||1)*(canvas.height-60); i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke()}
+ const body=document.getElementById('rows'); body.replaceChildren();
+ for(const item of rows.slice().reverse()){const tr=document.createElement('tr');for(const val of [item.ts,item.step_length_m+' m',item.risk]){const td=document.createElement('td');td.textContent=val;tr.appendChild(td)}body.appendChild(tr)}
+}
+document.getElementById('days').addEventListener('change',load);load();
+</script></body></html>"""
+

@@ -43,21 +43,26 @@ Four layers with two cross-cutting bands:
 
 ## Health station
 
-Desktop GUI (no port 8084):
+Web service (fixed station, served on port 8084):
 
 ```bash
 source scripts/env.sh voice
-python scripts/health_station_app.py
+python scripts/health_station_web.py --port 8084
+# then open http://127.0.0.1:8084/
 ```
 
-The robot stops, the head D455 captures a full-body walk (colour + aligned
-depth), MediaPipe extracts 2D pose, and the result includes a pose screenshot,
-gait curves and metrics JSON under `data/health/`. With depth, the report also
-gives the standing distance and the step length in **metres**; the head can
-follow the person, and during a capture the base can hold a fixed standoff
-(`采集时跟随`, requested 1 m, automatically pulled back to the closest distance
-that keeps the full body in frame) without losing metric accuracy. The app is
-also in the desktop application menu as **XLeRobot 固定健康站**.
+The implementation lives in the `scripts/health/` package (gait geometry,
+camera source, motion, pose, capture, store, views, Flask app);
+`health_station_web.py` is a thin compatibility shim that re-exports the same
+public names and starts the same service. The robot stops, the head D455
+captures a full-body walk (colour + aligned depth), MediaPipe extracts 2D pose,
+and the result includes a pose screenshot, gait curves and metrics JSON under
+`data/health/`. With depth, the report also gives the standing distance and the
+step length in **metres**; the head can follow the person, and during a capture
+the base can hold a fixed standoff (`采集时跟随`, requested 1 m, automatically
+pulled back to the closest distance that keeps the full body in frame) without
+losing metric accuracy. The page is also in the desktop application menu as
+**XLeRobot 固定健康站**, which opens the web station in the browser.
 
 ## Chat LLM
 
