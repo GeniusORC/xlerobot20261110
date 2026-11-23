@@ -347,7 +347,9 @@ def post_head(dry_run=False, **kw):
         print(f"[dry-run] HEAD {kw}", flush=True)
         return
     try:
-        requests.post(f"{ROBOT_API}/head", json=kw, timeout=0.5)
+        # Manual teleoperation owns the head while the operator drives it.
+        requests.post(f"{ROBOT_API}/head",
+                      json={**kw, "owner": "teleop"}, timeout=0.5)
     except Exception:
         pass
 

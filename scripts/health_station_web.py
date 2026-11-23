@@ -242,8 +242,13 @@ class HeadClient:
 
     def _post(self, path, payload, timeout=1.2):
         try:
-            r = requests.post(f"{self.api}{path}", json=payload, timeout=timeout)
-            if r.status_code == 503:
+            # Head motion claims the single-owner lease as "health"; robot_api
+            # returns 409 while the face tracker or teleop currently owns it.
+            data = dict(payload)
+            if path == "/head" and "release" not in data:
+                data["owner"] = "health"
+            r = requests.post(f"{self.api}{path}", json=data, timeout=timeout)
+            if r.status_code == 503 or r.status_code == 409:
                 self.fails += 1
                 return False
             r.raise_for_status()
@@ -252,6 +257,15 @@ class HeadClient:
         except Exception:
             self.fails += 1
             return False
+
+    def release_head(self):
+        """Give up the head lease so another controller can take over."""
+        try:
+            requests.post(f"{self.api}/head",
+                          json={"owner": "health", "release": True},
+                          timeout=1.0)
+        except Exception:
+            pass
 
     def head(self, dpan=0.0, dtilt=0.0, pan=None, tilt=None, center=False):
         payload = {}
@@ -1452,11 +1466,16 @@ def api_track():
     on = bool(data.get("on", True))
     set_track(track=on,
               track_message="头部跟随已开启" if on else "头部跟随已关闭")
-    # Turning tracking off only stops this loop.  It used to call
-    # /head {"center": true}, which ramps the head to the calibration
-    # midpoint -- on this build that points at the table, so switching the
-    # toggle off left the robot staring at the desk and fought head_track.py
-    # for the next few seconds.
+    # Turning tracking off only stops this loop and frees the head lease.  It
+    # used to call /head {"center": true}, which ramps the head to the
+    # calibration midpoint -- on this build that points at the table, so
+    # switching the toggle off left the robot staring at the desk and fought
+    # head_track.py for the next few seconds.
+    if not on:
+        try:
+            get_tracker().release_head()
+        except Exception:
+            pass
     return jsonify({"ok": True, "track": on})
 
 

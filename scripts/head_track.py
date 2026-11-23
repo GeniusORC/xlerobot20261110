@@ -66,7 +66,9 @@ class Head:
 
     def post(self, payload, timeout=1.2):
         try:
-            r = requests.post(f"{ROBOT_API}/head", json=payload, timeout=timeout)
+            r = requests.post(f"{ROBOT_API}/head",
+                              json={**payload, "owner": "face"},
+                              timeout=timeout)
             if r.status_code == 503:
                 self.fails += 1
                 return False
@@ -76,6 +78,15 @@ class Head:
         except Exception:
             self.fails += 1
             return False
+
+    def release(self):
+        """Give up the head lease so another controller can take over."""
+        try:
+            requests.post(f"{ROBOT_API}/head",
+                          json={"owner": "face", "release": True},
+                          timeout=1.0)
+        except Exception:
+            pass
 
     def center(self):
         """Ramp to the calibration midpoint and redefine it as 0/0.
@@ -443,6 +454,8 @@ def main():
         # desk-staring pose to be "forward".
         if head.rest_tilt is not None:
             head.restore()
+        # Hand the head back so the health station or teleop can claim it.
+        head.release()
     return 0
 
 

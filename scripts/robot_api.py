@@ -37,6 +37,7 @@ from flask import Flask, jsonify, request
 
 from lerobot_robot_xlerobot_2wheels import XLerobot2Wheels, XLerobot2WheelsConfig
 from config_loader import CFG, project_path, service_url
+from head_authority import HeadAuthority, KNOWN_OWNERS, OWNER_TELEOP
 
 app = Flask(__name__)
 STATE = {
@@ -80,6 +81,11 @@ HEAD_REF = {"pan": None, "tilt": None}
 # table on this build, so resetting to 0 leaves the robot staring at the desk;
 # -63.6 is the eye-level pose measured on 2026-11-16.
 HEAD_EYE_TILT = float(os.environ.get("HEAD_EYE_TILT", CFG["robot"]["head_eye_tilt"]))
+
+# Single-owner lease for the head: face tracker, health station and teleop can
+# only move the pan/tilt servos while they hold the lease, so two loops can no
+# longer command the same head at once. See head_authority.py for the rules.
+HEAD_AUTHORITY = HeadAuthority()
 
 # Short-lease velocity command used by continuous following. The base keeps
 # moving only while the health station keeps refreshing this lease. Approaching
@@ -207,6 +213,9 @@ def _set_head(pan=None, tilt=None, dpan=None, dtilt=None, center=False):
 def _stop():
     STOP_EVENT.set()
     ARM_STOP.set()
+    # A human/voice stop is an explicit override: drop any automated head
+    # owner so a tracker loop cannot keep moving the head after "停下".
+    HEAD_AUTHORITY.force_release()
     try:
         ROBOT.stop_base()
     except Exception:
@@ -225,6 +234,7 @@ def _reset_motion():
     ARM_STOP.set()
     FOLLOW["on"] = False
     VEL.update(x=0.0, theta=0.0, lease=0.0)
+    HEAD_AUTHORITY.force_release()  # reset owns the head while it ramps it
     set_state(follow=False, x_vel=0.0, theta_vel=0.0,
               busy=True, message="正在重置")
     try:
@@ -486,21 +496,26 @@ def command():
 
 @app.get("/head")
 def head_status():
+    # Ownership is meaningful even before the robot connects, so include it in
+    # the 503 body rather than hiding it behind the hardware guard.
     if ROBOT is None or not get_state().get("connected"):
-        return jsonify({"error": "robot not connected", **get_state()}), 503
+        return jsonify({"error": "robot not connected",
+                        **get_state(), **HEAD_AUTHORITY.status()}), 503
     try:
         pan, tilt = _read_head()
         _ensure_head_ref()
         pan_window = _head_window("pan")
         tilt_window = _head_window("tilt")
     except Exception as e:
-        return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+        return jsonify({"error": f"{type(e).__name__}: {e}",
+                        **HEAD_AUTHORITY.status()}), 500
     return jsonify({"pan": pan, "tilt": tilt,
                     "pan_ref": HEAD_REF["pan"], "tilt_ref": HEAD_REF["tilt"],
                     "pan_window": list(pan_window),
                     "tilt_window": list(tilt_window),
                     "hard_limit": list(HARD_LIMIT),
-                    "max_step": MAX_STEP})
+                    "max_step": MAX_STEP,
+                    **HEAD_AUTHORITY.status()})
 
 
 @app.post("/head")
@@ -508,10 +523,28 @@ def head_set():
     data = request.get_json(force=True, silent=True) or {}
     if ROBOT is None or not get_state().get("connected"):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    # Head ownership: only the lease holder may move the head. Requests that
+    # name no owner are treated as manual control. A 409 tells an automated
+    # tracker (which keeps its own fails counter) that another owner is active.
+    owner = data.get("owner")
+    if owner is None:
+        owner = OWNER_TELEOP
+    if owner not in KNOWN_OWNERS:
+        return jsonify({"error": f"unknown owner {owner!r}",
+                        **HEAD_AUTHORITY.status()}), 400
+    # Lease release carries no motion payload, so it is handled before the
+    # required-key validation below.
+    if data.get("release"):
+        HEAD_AUTHORITY.release(owner)
+        return jsonify({"released": owner, **HEAD_AUTHORITY.status()})
     if not any(k in data for k in ("pan", "tilt", "dpan", "dtilt", "center")):
         return jsonify({"error": "need pan/tilt/dpan/dtilt/center"}), 400
+    allowed, holder = HEAD_AUTHORITY.request(owner)
+    if not allowed:
+        return jsonify({"error": "head owned by another controller",
+                        "head_owner": holder, **HEAD_AUTHORITY.status()}), 409
     COMMANDS.put({"type": "head", **data})
-    return jsonify({"queued": "head", **data})
+    return jsonify({"queued": "head", "head_owner": owner, **data})
 
 
 @app.post("/drive")

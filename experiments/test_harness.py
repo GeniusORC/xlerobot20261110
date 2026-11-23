@@ -293,10 +293,57 @@ def test_track_manager_concurrency():
             track_manager._clear_state()
 
 
+def test_head_authority():
+    """Single-owner head lease: arbitration, renewal, expiry, and override."""
+    import head_authority
+    clock = {"t": 1000.0}
+    auth = head_authority.HeadAuthority(lease_s=1.0,
+                                        clock=lambda: clock["t"])
+    good = []
+
+    # First owner takes the free head.
+    allowed, holder = auth.request("face", now=clock["t"])
+    good.append(check("first owner granted", (allowed, holder), (True, "face")))
+    # A different owner is refused while the lease is live.
+    allowed, holder = auth.request("health", now=clock["t"] + 0.2)
+    good.append(check("second owner refused", (allowed, holder),
+                      (False, "face")))
+    # The holder can renew, which pushes the expiry out.
+    allowed, _ = auth.request("face", now=clock["t"] + 0.5)
+    good.append(check("holder renews", allowed, True))
+    # An unknown owner id is always refused.
+    allowed, holder = auth.request("nobody", now=clock["t"] + 0.6)
+    good.append(check("unknown owner refused", (allowed, holder),
+                      (False, "face")))
+    # Another owner still cannot release a lease it does not hold.
+    good.append(check("non-holder release ignored",
+                      auth.release("health", now=clock["t"] + 0.7), False))
+    # After the lease lapses, the second owner can take over.
+    clock["t"] += 2.0
+    allowed, holder = auth.request("health", now=clock["t"])
+    good.append(check("takeover after expiry", (allowed, holder),
+                      (True, "health")))
+    # The old owner is now the one refused.
+    allowed, holder = auth.request("face", now=clock["t"] + 0.1)
+    good.append(check("old owner now refused", (allowed, holder),
+                      (False, "health")))
+    # The holder releases, freeing the head for anyone.
+    good.append(check("holder releases", auth.release("health"), True))
+    allowed, holder = auth.request("teleop", now=clock["t"] + 0.2)
+    good.append(check("free after release", (allowed, holder),
+                      (True, "teleop")))
+    # force_release overrides even a live holder.
+    previous = auth.force_release()
+    good.append(check("force release returns holder", previous, "teleop"))
+    good.append(check("free after force", auth.status()["head_owner"], None))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
-               test_track_manager_state(), test_track_manager_concurrency()]
+               test_track_manager_state(), test_track_manager_concurrency(),
+               test_head_authority()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 
