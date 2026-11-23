@@ -33,6 +33,7 @@ import requests
 from config_loader import service_url, CFG
 
 import face_client as face
+import track_manager
 import vision_context as v
 
 ROBOT_API = service_url("robot_api")
@@ -356,6 +357,7 @@ def main():
     search_dir = 1.0
     last_sync = 0.0
     last_latch = 0.0
+    last_telem = 0.0
     period = 1.0 / max(1.0, args.hz)
 
     print("head_track: running (ctrl-c to stop)", flush=True)
@@ -411,6 +413,17 @@ def main():
                         head.tilt += payload.get("dtilt", 0.0)
                     if abs(head.pan) > 60:
                         search_dir *= -1.0
+
+            if now - last_telem >= 0.2:  # 5 Hz snapshot for the web readout
+                last_telem = now
+                track_manager.write_telemetry({
+                    "mode": "follow" if follower is not None else "head",
+                    "face_present": bool(s and s.get("present")),
+                    "distance_m": (round(float(dist), 2)
+                                   if isinstance(dist, (int, float)) else None),
+                    "pan": round(float(head.pan), 1),
+                    "tilt": round(float(head.tilt), 1),
+                })
 
             if follower is not None:
                 x, theta = follower.update(dist, head.pan,

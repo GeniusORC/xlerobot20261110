@@ -26,6 +26,7 @@ motion stays entirely inside head_track/robot_api and remains revocable by any
 voice "停下".
 """
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -42,6 +43,7 @@ LOG_DIR = project_path(CFG["logs"]["dir"])
 PID_FILE = RUN_DIR / "head_track.pid"
 MODE_FILE = RUN_DIR / "head_track.mode"
 LOCK_FILE = RUN_DIR / "head_track.lock"
+TELEMETRY_FILE = RUN_DIR / "head_track.telemetry.json"
 LOG_FILE = LOG_DIR / "head_track.log"
 
 MODES = ("head", "follow")
@@ -103,6 +105,35 @@ def _is_our_tracker(pid):
 def _clear_state():
     PID_FILE.unlink(missing_ok=True)
     MODE_FILE.unlink(missing_ok=True)
+    TELEMETRY_FILE.unlink(missing_ok=True)
+
+
+def write_telemetry(data: dict):
+    """Best-effort snapshot the running tracker publishes for the web readout.
+
+    Written by head_track.py (not by this manager), so the UI can show live
+    face distance/head pose without a second process opening the camera. A
+    failed write must never interrupt the tracking loop.
+    """
+    try:
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"ts": time.time(), **dict(data)}
+        tmp = TELEMETRY_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False))
+        tmp.replace(TELEMETRY_FILE)  # atomic on the same filesystem
+    except Exception:
+        pass
+
+
+def read_telemetry(max_age_s: float = 3.0):
+    """Return the latest tracker snapshot, or None when absent/stale."""
+    try:
+        payload = json.loads(TELEMETRY_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    if time.time() - float(payload.get("ts", 0.0)) > max_age_s:
+        return None
+    return payload
 
 
 def _log_repr():
@@ -131,6 +162,7 @@ def status():
         "mode": mode,
         "pid": pid,
         "log": _log_repr() if LOG_FILE.exists() else None,
+        "telemetry": read_telemetry() if pid is not None else None,
     }
 
 

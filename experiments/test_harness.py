@@ -200,6 +200,26 @@ def test_track_manager_state():
         # Stop with nothing running is a clean no-op.
         ok, payload = track_manager.stop()
         good.append(check("stop idle ok", ok, True))
+
+        # Telemetry: written snapshots are read back, staleness is enforced,
+        # and stop clears the file.
+        track_manager.write_telemetry({"mode": "head", "distance_m": 1.23,
+                                       "face_present": True, "pan": 2.0,
+                                       "tilt": -60.0})
+        tel = track_manager.read_telemetry()
+        good.append(check("telemetry readback", tel is not None, True))
+        good.append(check("telemetry distance",
+                          tel and round(tel["distance_m"], 2), 1.23))
+        good.append(check("telemetry timestamp added",
+                          bool(tel and tel.get("ts")), True))
+        # A snapshot older than the max age must be treated as stale.
+        track_manager.write_telemetry({"ts": 0.0, "mode": "head"})
+        good.append(check("stale telemetry None",
+                          track_manager.read_telemetry(max_age_s=1.0), None))
+        track_manager.write_telemetry({"mode": "follow"})
+        track_manager._clear_state()
+        good.append(check("telemetry cleared on stop",
+                          track_manager.TELEMETRY_FILE.exists(), False))
         return all(good)
 
 
