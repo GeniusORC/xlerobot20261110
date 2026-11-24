@@ -675,12 +675,164 @@ def test_health_pointcloud_pipeline():
     return all(good)
 
 
+def test_health_threed_pipeline():
+    """Offline ground-relative 3D skeleton, frame and CoM (no camera/robot).
+
+    Locks health.threed on an analytic standing skeleton: the ground frame
+    must recover the known right/up/fwd axes (right-handed), ground-frame
+    heights must match the constructed heights, joints_3d must round-trip a
+    synthetic depth image, 3D knee angle and trunk lean must read the known
+    geometry, CoM must be a bounded interior estimate, and degenerate input
+    must degrade gracefully rather than raise.
+    """
+    import numpy as np
+    from health import threed
+
+    good = []
+    # Flat ground: upward normal (0,-1,0), camera-frame floor at y=+0.6,
+    # so up . p + d = 0 gives d = 0.6.
+    ground = {"normal": np.array([0.0, -1.0, 0.0], np.float32), "d": 0.6}
+    Z0 = 1.8
+
+    def pt(right_m, height_m, fwd_m=0.0):
+        # ground-frame (right, up, fwd) -> OpenCV camera (x, y, z); up=-Y.
+        return np.array([right_m, 0.6 - height_m, Z0 + fwd_m])
+
+    joints = {
+        "nose": pt(0.0, 1.62),
+        "ls": pt(-0.18, 1.45), "rs": pt(0.18, 1.45),
+        "le": pt(-0.22, 1.15), "re": pt(0.22, 1.15),
+        "lw": pt(-0.24, 0.85), "rw": pt(0.24, 0.85),
+        "lh": pt(-0.10, 0.95), "rh": pt(0.10, 0.95),
+        "lk": pt(-0.11, 0.50), "rk": pt(0.11, 0.50),
+        "la": pt(-0.12, 0.02), "ra": pt(0.12, 0.02),
+    }
+
+    # -- Ground frame recovers the known closed-form axes ------------------
+    frame = threed.build_ground_frame(ground)
+    good.append(check("threed frame not None", frame is not None, True))
+    good.append(check("threed up axis",
+                      np.allclose(frame["up"], [0, -1, 0], atol=1e-9), True))
+    good.append(check("threed right axis",
+                      np.allclose(frame["right"], [1, 0, 0], atol=1e-9), True))
+    good.append(check("threed fwd axis",
+                      np.allclose(frame["fwd"], [0, 0, 1], atol=1e-9), True))
+    good.append(check("threed axes orthonormal",
+                      bool(abs(np.dot(frame["up"], frame["right"])) < 1e-9
+                           and abs(np.dot(frame["right"], frame["fwd"])) < 1e-9
+                           and abs(np.dot(frame["fwd"], frame["up"])) < 1e-9),
+                      True))
+    good.append(check("threed right-handed fwd=up x right",
+                      np.allclose(frame["fwd"],
+                                  np.cross(frame["up"], frame["right"]),
+                                  atol=1e-9), True))
+
+    # -- Ground-frame heights match the constructed heights -----------------
+    g_ankle = threed.to_ground_frame(joints["la"], frame)
+    g_nose = threed.to_ground_frame(joints["nose"], frame)
+    good.append(check("threed ankle height 0.02",
+                      bool(abs(g_ankle[1] - 0.02) < 1e-6), True))
+    good.append(check("threed nose height 1.62",
+                      bool(abs(g_nose[1] - 1.62) < 1e-6), True))
+    good.append(check("threed right coordinate preserved",
+                      bool(abs(g_ankle[0] - (-0.12)) < 1e-6), True))
+
+    # -- CoM is a bounded interior estimate ---------------------------------
+    com = threed.estimate_com(joints)
+    com_g = threed.to_ground_frame(com, frame)
+    good.append(check("threed CoM finite", bool(np.isfinite(com).all()), True))
+    good.append(check("threed CoM height in (0.3, 1.2)",
+                      bool(0.3 < com_g[1] < 1.2), True))
+
+    # -- 3D knee angle reads the (near-straight) constructed leg ------------
+    knee = threed.angle3d(joints["lh"], joints["lk"], joints["la"])
+    good.append(check("threed straight knee ~180",
+                      bool(abs(knee - 180.0) < 1.0), True))
+    # A deliberately bent knee: move the knee forward 0.4 m.
+    bent = dict(joints)
+    bent["lk"] = pt(-0.11, 0.50, fwd_m=0.40)
+    knee_bent = threed.angle3d(bent["lh"], bent["lk"], bent["la"])
+    good.append(check("threed bent knee < straight",
+                      bool(knee_bent < knee - 20.0), True))
+
+    # -- frame_pose bundle, coverage and trunk lean -------------------------
+    pose = threed.frame_pose(joints, ground)
+    good.append(check("threed pose bundle",
+                      pose is not None and pose["coverage"] == 1.0, True))
+    good.append(check("threed upright lean ~0",
+                      bool(abs(pose["trunk_lean_3d_deg"]) < 1.0), True))
+    good.append(check("threed pose joint angles finite",
+                      bool(np.isfinite(pose["angles"]["knee_3d_l"])
+                           and np.isfinite(pose["angles"]["hip_3d_r"])), True))
+    good.append(check("threed pose CoM ground frame",
+                      pose["com_ground"] is not None
+                      and pose["com_ground"].shape == (3,), True))
+    tilted = dict(joints)
+    tilted["ls"] = pt(-0.18, 1.45, fwd_m=0.25)
+    tilted["rs"] = pt(0.18, 1.45, fwd_m=0.25)
+    lean_pose = threed.frame_pose(tilted, ground)
+    # arctan(0.25 / 1.45-ish shoulder height) -> clearly forward-leaning.
+    good.append(check("threed tilted lean > 10deg",
+                      bool(lean_pose["trunk_lean_3d_deg"] > 10.0), True))
+
+    # -- joints_3d round-trips a synthetic depth image ----------------------
+    fx = fy = 386.0
+    cx, cy = 320.0, 240.0
+    K = (fx, fy, cx, cy)
+    scale = 0.001
+    H, W = 480, 640
+    depth = np.zeros((H, W), np.uint16)
+    landmarks_px = {}
+    for name, p in joints.items():
+        z = float(p[2])
+        u = int(round(cx + p[0] * fx / z))
+        v = int(round(cy + p[1] * fy / z))
+        if 0 <= u < W and 0 <= v < H:
+            depth[max(0, v - 6):v + 7, max(0, u - 6):u + 7] = int(z / scale)
+            landmarks_px[name] = (u, v)
+    j3 = threed.joints_3d(landmarks_px, depth, K, scale=scale)
+    good.append(check("threed joints_3d lifted all joints",
+                      len(j3) == len(landmarks_px), True))
+    max_err = max(float(np.linalg.norm(j3[n] - joints[n]))
+                  for n in j3 if n in joints)
+    good.append(check("threed joints_3d round-trip <5mm",
+                      bool(max_err < 0.005), True))
+    # Cloud refinement: a dense point exactly at the joint is selected.
+    cloud = np.asarray(list(joints.values()), dtype=np.float32)
+    j3c = threed.joints_3d(landmarks_px, depth, K, cloud_xyz=cloud,
+                           scale=scale, match_radius_m=0.05)
+    good.append(check("threed joints_3d cloud refinement works",
+                      bool("la" in j3c and np.isfinite(j3c["la"]).all()), True))
+    # Normalised-landmark input path (values in [0,1]).
+    norm = {n: (landmarks_px[n][0] / W, landmarks_px[n][1] / H)
+            for n in landmarks_px}
+    j3n = threed.joints_3d(norm, depth, K, scale=scale, width=W, height=H)
+    good.append(check("threed joints_3d normalised landmarks",
+                      bool(j3n and np.isfinite(j3n["nose"]).all()), True))
+
+    # -- Graceful degradation -----------------------------------------------
+    good.append(check("threed no ground -> None frame",
+                      threed.build_ground_frame(None) is None, True))
+    good.append(check("threed sparse joints -> None pose",
+                      threed.frame_pose({"ls": joints["ls"]}, ground)
+                      is None, True))
+    good.append(check("threed empty CoM None",
+                      threed.estimate_com({}) is None, True))
+    good.append(check("threed angle3d None -> nan",
+                      bool(np.isnan(threed.angle3d(None, joints["lk"],
+                                                   joints["la"]))), True))
+    good.append(check("threed joints_3d no depth -> empty",
+                      threed.joints_3d(landmarks_px, None, K) == {}, True))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
                test_track_manager_state(), test_track_manager_concurrency(),
                test_head_authority(), test_health_gait_pipeline(),
-               test_health_pointcloud_pipeline()]
+               test_health_pointcloud_pipeline(),
+               test_health_threed_pipeline()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 
