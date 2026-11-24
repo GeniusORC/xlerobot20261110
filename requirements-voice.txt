@@ -13,3 +13,9 @@ pyrealsense2==2.59.1.11053
 opencv-python-headless==5.0.0.93
 numpy==2.4.6
 scipy==1.17.1
+# 3D point-cloud gait analysis (health/pointcloud.py). Open3D pulls a sizeable
+# visualization/notebook dependency set but only the geometry API is used; it is
+# imported lazily and the package falls back to numpy/scipy/sklearn if absent.
+# Verified compatible with numpy 2.4.x (ABI probe 2026-11-24).
+scikit-learn==1.9.1
+open3d==0.20.0
