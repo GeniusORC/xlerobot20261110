@@ -13,6 +13,10 @@ import numpy as np
 from scipy.signal import find_peaks
 
 import cv2
+import matplotlib
+
+matplotlib.use("Agg")  # headless server: render to PNG without a display
+import matplotlib.pyplot as plt
 
 
 CONNECTIONS = [

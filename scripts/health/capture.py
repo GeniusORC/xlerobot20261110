@@ -43,7 +43,7 @@ def run_capture(source, duration, fps):
         pose.set_track(follow_message=f"跟随准备中（目标 {requested:.1f} m）")
     try:
         if lm is None:
-            lm = make_landmarker()
+            lm = pose.make_landmarker()
             state.LANDMARKER = lm
         while not state.STOP.is_set():
             elapsed = time.time() - start

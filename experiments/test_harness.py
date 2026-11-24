@@ -346,6 +346,9 @@ def test_health_gait_pipeline():
     coverage: depth sampling, metric analysis on body-frame foot motion, the
     empty/short-input guards, and the rule-based (non-clinical) report.
     """
+    import os
+    import tempfile
+
     import numpy as np
     from health import gait, store
     good = []
@@ -396,6 +399,14 @@ def test_health_gait_pipeline():
     shallow = gait.metric_depth_metrics([{"dist_m": np.nan}] * 3)
     good.append(check("shallow depth not used", shallow["depth_used"], False))
 
+    # plot_gait must render headlessly (regression: the package split once
+    # dropped the matplotlib import, causing a NameError at capture time).
+    plot_path = os.path.join(tempfile.mkdtemp(), "gait.png")
+    gait.plot_gait(series, fps, plot_path)
+    good.append(check("plot_gait writes png",
+                      os.path.exists(plot_path) and os.path.getsize(plot_path) > 0,
+                      True))
+
     # Report must stay non-clinical and flag the insufficient-data branch.
     _, _, risk = store.make_report(m)
     good.append(check("report risk in label set",
@@ -424,8 +435,6 @@ def test_health_gait_pipeline():
                       "poor"))
 
     # CSV export against an isolated temp DB (never touches real data/).
-    import os
-    import tempfile
     tmp_db = os.path.join(tempfile.mkdtemp(), "t_health.db")
     real_db = store.DB_PATH
     store.DB_PATH = tmp_db
