@@ -461,11 +461,226 @@ def test_health_gait_pipeline():
     return all(good)
 
 
+def test_health_pointcloud_pipeline():
+    """Offline depth->XYZ->ground->body segmentation on analytic geometry.
+
+    Locks health.pointcloud under BOTH backends (open3d when importable, plus
+    the numpy/scipy/sklearn fallback): back-projection against the proven
+    gait._unproject formula, voxel downsampling, RANSAC ground recovery on an
+    exact known plane, person-cluster segmentation, one-reference-cloud
+    persistence, the backend label, and graceful degradation on degenerate
+    input. No camera, robot, network or real data/ writes.
+    """
+    import os
+    import tempfile
+
+    import numpy as np
+    from health import gait, pointcloud as pc
+
+    good = []
+    fx = fy = 386.0
+    cx, cy = 320.0, 240.0
+    K = (fx, fy, cx, cy)
+    scale = 0.001
+    H, W = 480, 640
+
+    # numpy always runs; open3d only when importable, so the harness stays
+    # green on machines without the heavy dependency.
+    backends = ["numpy"]
+    try:
+        import open3d  # noqa: F401
+        backends = ["open3d", "numpy"]
+    except Exception:
+        pass
+    good.append(check("pointcloud backend label",
+                      pc.BACKEND in ("open3d", "numpy"), True))
+
+    saved_backend = pc.BACKEND
+    fit_normals, fit_d = {}, {}
+    try:
+        for backend in backends:
+            pc.BACKEND = backend
+            tag = f"[{backend}]"
+
+            # -- Fixture A: depth rendered from an EXACT known plane -------
+            # Camera pitched DOWN by `pitch`: the upward ground normal tilts
+            # toward +Z, so n0 = [0, -cos, -sin]. Floor pixels lie below the
+            # horizon row and intersect in front of the camera (positive z).
+            pitch = np.deg2rad(10.0)
+            n0 = np.array([0.0, -np.cos(pitch), -np.sin(pitch)])
+            z_center = 1.4                      # plane depth at image centre
+            d0 = -(z_center * n0[2])            # plane equation n0.p + d0 = 0
+            u = np.arange(W)
+            v = np.arange(H)
+            U, V = np.meshgrid(u, v)
+            ray = np.stack([(U - cx) / fx, (V - cy) / fy,
+                            np.ones_like(U, dtype=float)], axis=0)
+            z_plane = (-d0) / np.tensordot(n0, ray, axes=1)
+            horizon_v = cy - fx * np.tan(pitch)
+            floor_mask = V >= int(np.floor(horizon_v)) + 2
+            z_m = np.where(floor_mask, z_plane, 2.5)  # wall above the floor
+            rng = np.random.default_rng(42)
+            depth = np.clip(z_m / scale + rng.normal(0, 3.0, z_m.shape),
+                            1, 65535).astype(np.uint16)
+
+            cloud = pc.depth_to_xyz(depth, K, scale, stride=4)
+            good.append(check(f"{tag} cloud key set",
+                              sorted(cloud.keys()),
+                              ["K", "valid_mask", "xyz"]))
+            good.append(check(f"{tag} cloud xyz is Nx3",
+                              cloud["xyz"].ndim == 2
+                              and cloud["xyz"].shape[1] == 3, True))
+            good.append(check(f"{tag} valid mask shape",
+                              cloud["valid_mask"].shape, (H, W)))
+
+            # Back-projection matches the proven analytic _unproject formula
+            # at a floor pixel (valid in-range depth, on the stride grid).
+            pu, pv = 320, 400
+            expect = gait._unproject(pu, pv, float(depth[pv, pu]) * scale, K)
+            err = float(np.linalg.norm(cloud["xyz"] - expect, axis=1).min())
+            good.append(check(f"{tag} unproject err <1e-6m",
+                              bool(err < 1e-6), True))
+
+            roi_cloud = pc.depth_to_xyz(depth, K, scale,
+                                        roi=(200, 200, 440, 440), stride=8)
+            good.append(check(f"{tag} roi+stride shrinks cloud",
+                              bool(roi_cloud["xyz"].shape[0]
+                                    < cloud["xyz"].shape[0]), True))
+
+            # -- Ground recovery versus the analytic plane ----------------
+            ground = pc.fit_ground(cloud["xyz"])
+            good.append(check(f"{tag} ground key set",
+                              sorted(ground.keys()),
+                              ["d", "inlier_ratio", "inliers",
+                               "normal", "rmse"]))
+            n = np.asarray(ground["normal"], dtype=float)
+            cosang = float(np.clip(np.dot(n / np.linalg.norm(n), n0), -1, 1))
+            ang = float(np.degrees(np.arccos(cosang)))
+            fit_normals[backend] = n
+            fit_d[backend] = float(ground["d"])
+            good.append(check(f"{tag} ground normal within 2deg",
+                              bool(ang < 2.0), True))
+            good.append(check(f"{tag} ground rmse <10mm",
+                              bool(ground["rmse"] is not None
+                                   and ground["rmse"] < 0.010), True))
+            good.append(check(f"{tag} ground inlier ratio >0.9",
+                              bool(ground["inlier_ratio"] > 0.9), True))
+            good.append(check(f"{tag} ground offset within 20mm",
+                              bool(abs(ground["d"] - d0) < 0.020), True))
+            good.append(check(f"{tag} normal canonical upward",
+                              bool(n[1] < 0.0), True))
+
+            # -- Voxel downsampling on a half-voxel lattice ---------------
+            lattice = (np.arange(5) + 0.5) * 0.1
+            lx, ly, lz = np.meshgrid(lattice, lattice, lattice, indexing="ij")
+            lattice_pts = np.stack([lx.ravel(), ly.ravel(), lz.ravel()], 1)
+            down = pc.downsample(lattice_pts, voxel=0.1)
+            good.append(check(f"{tag} downsample one point per voxel",
+                              int(down.shape[0]), 125))
+            good.append(check(f"{tag} downsample empty stays empty",
+                              pc.downsample(np.zeros((0, 3))).shape, (0, 3)))
+
+            # -- Fixture B: exact floor grid + standing person column ------
+            t1 = np.array([1.0, 0.0, 0.0])
+            t2 = np.cross(n0, t1)
+            base = -d0 * n0
+            ii, jj = np.meshgrid(np.arange(-20, 21), np.arange(0, 24))
+            floor_pts = (base[None, :]
+                         + ii.ravel()[:, None] * 0.05 * t1
+                         + jj.ravel()[:, None] * 0.05 * t2)
+            anchor = base + 1.0 * t2
+            heights = (np.arange(2, 20) * 0.1)              # 0.2 .. 1.9 m
+            # Standing person: a thin 3x3 cross-section column so the cluster
+            # clears segment_body's min_points guard and exercises real
+            # nearest-centroid clustering rather than the size guard alone.
+            offsets = np.array([[-0.04, 0.0, 0.04]])
+            ox, oz = np.meshgrid(offsets, offsets)
+            cross = np.stack([ox.ravel(), np.zeros(9), oz.ravel()], 1)
+            person_pts = np.concatenate([
+                anchor[None, :] + h * n0 + cross for h in heights], 0)
+            scene = np.vstack([floor_pts, person_pts]).astype(np.float32)
+            # Exact analytic ground isolates segmentation from RANSAC noise.
+            exact_ground = {"normal": n0.astype(np.float32),
+                            "d": float(d0)}
+            column_center = anchor + float(np.mean(heights)) * n0
+            seg = pc.segment_body(scene, exact_ground,
+                                  centroid=column_center,
+                                  centroid_radius=0.5,
+                                  height_band=(0.05, 2.0))
+            good.append(check(f"{tag} segment key set",
+                              sorted(seg.keys()),
+                              ["body", "centroid", "coverage"]))
+            good.append(check(f"{tag} person cluster retained",
+                              bool(seg["body"].shape[0]
+                                    >= len(person_pts) - 2), True))
+            body_h = np.asarray(seg["body"], dtype=float) @ n0 + d0
+            good.append(check(f"{tag} no floor leaks into body",
+                              bool((body_h > 0.05 - 1e-6).all()), True))
+            good.append(check(f"{tag} body coverage positive",
+                              bool(seg["coverage"] > 0.0), True))
+            # Below min_points -> graceful empty body (the coverage fallback).
+            tiny = pc.segment_body(floor_pts[:5], exact_ground,
+                                   min_points=20)
+            good.append(check(f"{tag} tiny scene yields empty body",
+                              tiny["body"].shape, (0, 3)))
+
+            # -- One reference cloud per session ---------------------------
+            tmp = tempfile.mkdtemp()
+            ref_path = pc.save_reference_cloud(
+                os.path.join(tmp, "ref.ply"), seg["body"])
+            good.append(check(f"{tag} reference cloud written",
+                              bool(ref_path and os.path.exists(ref_path)), True))
+            good.append(check(f"{tag} empty cloud save returns None",
+                              pc.save_reference_cloud(
+                                  os.path.join(tmp, "x.ply"),
+                                  np.zeros((0, 3))), None))
+
+            # -- Degenerate inputs must never raise ------------------------
+            good.append(check(f"{tag} none depth -> empty",
+                              pc.depth_to_xyz(None, K)["xyz"].shape, (0, 3)))
+            good.append(check(f"{tag} zero depth -> empty",
+                              pc.depth_to_xyz(
+                                  np.zeros((10, 10), np.uint16), K
+                              )["xyz"].shape, (0, 3)))
+            good.append(check(f"{tag} missing intrinsics -> empty",
+                              pc.depth_to_xyz(depth, None)["xyz"].shape,
+                              (0, 3)))
+            good.append(check(f"{tag} empty cloud ground no normal",
+                              pc.fit_ground(np.zeros((0, 3)))["normal"]
+                              is None, True))
+            good.append(check(f"{tag} sparse cloud ground no normal",
+                              pc.fit_ground(np.random.rand(5, 3))["normal"]
+                              is None, True))
+            good.append(check(f"{tag} empty segmentation graceful",
+                              pc.segment_body(
+                                  np.zeros((0, 3)), exact_ground
+                              )["body"].shape, (0, 3)))
+            good.append(check(f"{tag} missing ground graceful",
+                              pc.segment_body(
+                                  scene, {"normal": None, "d": None}
+                              )["body"].shape, (0, 3)))
+
+        # The two backends must agree geometrically on the same rendered scene.
+        if len(backends) == 2:
+            na, nb = fit_normals["open3d"], fit_normals["numpy"]
+            cross_ang = float(np.degrees(np.arccos(
+                np.clip(abs(float(np.dot(na, nb))), -1, 1))))
+            good.append(check("backends ground normal agree <1deg",
+                              bool(cross_ang < 1.0), True))
+            good.append(check("backends ground offset agree <5mm",
+                              bool(abs(fit_d["open3d"] - fit_d["numpy"])
+                                    < 0.005), True))
+    finally:
+        pc.BACKEND = saved_backend
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
                test_track_manager_state(), test_track_manager_concurrency(),
-               test_head_authority(), test_health_gait_pipeline()]
+               test_head_authority(), test_health_gait_pipeline(),
+               test_health_pointcloud_pipeline()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 
