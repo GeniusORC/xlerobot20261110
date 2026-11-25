@@ -826,6 +826,72 @@ def test_health_threed_pipeline():
     return all(good)
 
 
+_WALK_FPS, _WALK_DUR, _WALK_TC, _WALK_STRIDE = 50.0, 6.0, 1.0, 1.2
+
+
+def _synthetic_walk(stance_frac=0.5):
+    """Return (bundles, bf_l, bf_r, t) for an analytic steady walk.
+
+    Shared by the P3 gait-metrics test and the P4 fall-risk test. Each foot
+    follows a stance/swing schedule (planted, then a smoothstep swing with a
+    sine height arc) over flat ground while the body advances at
+    stride/cycle. Joints are built in the ground frame and fed through the
+    real ``threed.frame_pose``, so the returned bundles are exactly what the
+    live pipeline would produce.
+    """
+    import numpy as np
+    from health import threed
+
+    fps, dur, tc, stride = _WALK_FPS, _WALK_DUR, _WALK_TC, _WALK_STRIDE
+    step = stride / 2.0
+    speed = stride / tc
+    stance_h, clear, z0, d = 0.02, 0.10, 1.8, 0.6
+    ground = {"normal": np.array([0.0, -1.0, 0.0], np.float32), "d": d}
+
+    def foot_traj(t, ct, cx):
+        i = int(np.searchsorted(ct, t, side="right") - 1)
+        i = max(0, min(i, len(ct) - 2))
+        t0, x0, t1 = ct[i], cx[i], ct[i + 1]
+        stance_end = t0 + stance_frac * tc
+        if t <= stance_end:
+            return x0, stance_h
+        u = min(max((t - stance_end) / max(t1 - stance_end, 1e-9), 0.0), 1.0)
+        e = u * u * (3 - 2 * u)          # smoothstep swing
+        return x0 + stride * e, stance_h + clear * np.sin(np.pi * u)
+
+    n = int(dur * fps)
+    t = 0.02 + np.arange(n) / fps
+    ct_l = np.array([k * tc for k in range(-2, 16)], float)
+    cx_l = np.array([k * stride for k in range(-2, 16)], float)
+    ct_r = np.array([k * tc + tc / 2 for k in range(-2, 16)], float)
+    cx_r = np.array([k * stride + step for k in range(-2, 16)], float)
+    bundles, bf_l, bf_r = [], [], []
+    for ti in t:
+        s_l, h_l = foot_traj(ti, ct_l, cx_l)
+        s_r, h_r = foot_traj(ti, ct_r, cx_r)
+        hip = speed * ti
+        com_up = 0.9 + 0.02 * np.sin(2 * np.pi * ti / tc)
+        jg = {
+            "la": (-0.10, h_l, z0 + s_l), "ra": (0.10, h_r, z0 + s_r),
+            "lh": (-0.10, com_up - 0.10, z0 + hip),
+            "rh": (0.10, com_up - 0.10, z0 + hip),
+            "lk": (-0.10, (com_up - 0.10 + h_l) / 2, z0 + (hip + s_l) / 2),
+            "rk": (0.10, (com_up - 0.10 + h_r) / 2, z0 + (hip + s_r) / 2),
+            "ls": (-0.18, com_up + 0.45, z0 + hip),
+            "rs": (0.18, com_up + 0.45, z0 + hip),
+            "nose": (0.0, com_up + 0.65, z0 + hip),
+        }
+        # ground-frame (right, height, fwd) -> OpenCV camera (x, y, z)
+        joints_cam = {k: np.array([r, d - h, f])
+                      for k, (r, h, f) in jg.items()}
+        bundle = threed.frame_pose(joints_cam, ground)
+        bundle["t"] = round(float(ti), 4)
+        bundles.append(bundle)
+        bf_l.append(s_l - hip)
+        bf_r.append(s_r - hip)
+    return bundles, np.array(bf_l), np.array(bf_r), t
+
+
 def test_health_threed_gait3d():
     """Offline temporal 3D gait events/metrics on a synthetic steady walk.
 
@@ -836,62 +902,11 @@ def test_health_threed_gait3d():
     stance fraction, the body-frame cross-check against the 2D pipeline, and
     the insufficient-data fallback.
     """
-    import numpy as np
     from health import gait, threed
 
     good = []
-    FPS, DUR, TC, S = 50.0, 6.0, 1.0, 1.2
-    STEP = S / 2.0
-    V = S / TC
-    STANCE_H, CLEAR, Z0, D = 0.02, 0.10, 1.8, 0.6
-    ground = {"normal": np.array([0.0, -1.0, 0.0], np.float32), "d": D}
-
-    def foot_traj(t, ct, cx, stance_frac):
-        i = int(np.searchsorted(ct, t, side="right") - 1)
-        i = max(0, min(i, len(ct) - 2))
-        t0, x0, t1 = ct[i], cx[i], ct[i + 1]
-        stance_end = t0 + stance_frac * TC
-        if t <= stance_end:
-            return x0, STANCE_H
-        u = min(max((t - stance_end) / max(t1 - stance_end, 1e-9), 0.0), 1.0)
-        e = u * u * (3 - 2 * u)          # smoothstep swing
-        return x0 + S * e, STANCE_H + CLEAR * np.sin(np.pi * u)
-
-    def make_walk(stance_frac):
-        n = int(DUR * FPS)
-        t = 0.02 + np.arange(n) / FPS
-        ctL = np.array([k * TC for k in range(-2, 16)], float)
-        cxL = np.array([k * S for k in range(-2, 16)], float)
-        ctR = np.array([k * TC + TC / 2 for k in range(-2, 16)], float)
-        cxR = np.array([k * S + STEP for k in range(-2, 16)], float)
-        bundles, bf_l, bf_r = [], [], []
-        for ti in t:
-            sL, hL = foot_traj(ti, ctL, cxL, stance_frac)
-            sR, hR = foot_traj(ti, ctR, cxR, stance_frac)
-            hip = V * ti
-            com_up = 0.9 + 0.02 * np.sin(2 * np.pi * ti / TC)
-            jg = {
-                "la": (-0.10, hL, Z0 + sL), "ra": (0.10, hR, Z0 + sR),
-                "lh": (-0.10, com_up - 0.10, Z0 + hip),
-                "rh": (0.10, com_up - 0.10, Z0 + hip),
-                "lk": (-0.10, (com_up - 0.10 + hL) / 2, Z0 + (hip + sL) / 2),
-                "rk": (0.10, (com_up - 0.10 + hR) / 2, Z0 + (hip + sR) / 2),
-                "ls": (-0.18, com_up + 0.45, Z0 + hip),
-                "rs": (0.18, com_up + 0.45, Z0 + hip),
-                "nose": (0.0, com_up + 0.65, Z0 + hip),
-            }
-            # ground-frame (right, height, fwd) -> OpenCV camera (x, y, z)
-            joints_cam = {k: np.array([r, D - h, f])
-                          for k, (r, h, f) in jg.items()}
-            bundle = threed.frame_pose(joints_cam, ground)
-            bundle["t"] = round(float(ti), 4)
-            bundles.append(bundle)
-            bf_l.append(sL - hip)
-            bf_r.append(sR - hip)
-        return bundles, np.array(bf_l), np.array(bf_r), t
-
     # -- Fixture A: normal walk, stance 50%, exact known geometry ----------
-    series_a, bf_l, bf_r, t = make_walk(0.5)
+    series_a, bf_l, bf_r, t = _synthetic_walk(0.5)
     ma = threed.analyze_3d(series_a)
     good.append(check("gait3d sufficient", ma["sufficient"], True))
     good.append(check("gait3d not fallback", ma["fallback_2d"], False))
@@ -911,6 +926,15 @@ def test_health_threed_gait3d():
                                    - 2 * ma["step_length_3d_m"]) < 0.1), True))
     good.append(check("gait3d base-of-support ~0.2m",
                       bool(abs(ma["stride_width_m"] - 0.2) < 0.03), True))
+    good.append(check("gait3d left/right step ~0.6m",
+                      bool(abs(ma["step_length_left_m"] - 0.6) < 0.06
+                           and abs(ma["step_length_right_m"] - 0.6) < 0.06),
+                      True))
+    good.append(check("gait3d symmetric gait <5%",
+                      bool(ma["step_symmetry_pct"] < 5.0), True))
+    good.append(check("gait3d stride variability near zero",
+                      bool(ma["stride_length_cv_pct"] is not None
+                           and ma["stride_length_cv_pct"] < 5.0), True))
     good.append(check("gait3d foot clearance ~0.12m",
                       bool(abs(ma["foot_clearance_max_m"] - 0.12) < 0.02), True))
     good.append(check("gait3d speed ~1.2m/s",
@@ -937,7 +961,7 @@ def test_health_threed_gait3d():
                       bool(0.8 < ratio < 1.2), True))
 
     # -- Fixture B: longer stance -> more double support -------------------
-    series_b, _, _, _ = make_walk(0.7)
+    series_b, _, _, _ = _synthetic_walk(0.7)
     mb = threed.analyze_3d(series_b)
     good.append(check("gait3d longer stance still sufficient",
                       mb["sufficient"], True))
@@ -972,6 +996,117 @@ def test_health_threed_gait3d():
     return all(good)
 
 
+def test_health_threed_fallrisk():
+    """Offline non-clinical fall-risk index from 3D gait metrics.
+
+    Runs the index end-to-end on the synthetic walk and on hand-built good /
+    fair / poor metric sets: checks level bands, monotonicity, renormalisation
+    when a feature is missing, coverage-based suppression, the explicit
+    non-clinical disclaimer in both the result and the formatted text, and the
+    2D fallback.
+    """
+    from health import threed
+
+    good = []
+    series, _, _, _ = _synthetic_walk(0.5)
+    m = threed.analyze_3d(series)
+    good.append(check("fallrisk walk sufficient", m["sufficient"], True))
+
+    # New P4 inputs are derived from the same walk.
+    good.append(check("fallrisk left step ~0.6m",
+                      bool(abs(m["step_length_left_m"] - 0.6) < 0.06), True))
+    good.append(check("fallrisk right step ~0.6m",
+                      bool(abs(m["step_length_right_m"] - 0.6) < 0.06), True))
+    good.append(check("fallrisk symmetry near zero",
+                      bool(m["step_symmetry_pct"] < 5.0), True))
+    good.append(check("fallrisk stride variability near zero",
+                      bool(m["stride_length_cv_pct"] < 5.0), True))
+
+    # End-to-end: a normal walk scores low and uses every feature.
+    res = threed.fall_risk_index(m)
+    good.append(check("fallrisk normal index low",
+                      bool(res["index"] is not None and res["index"] <= 33),
+                      True))
+    good.append(check("fallrisk normal level good", res["level"], "good"))
+    good.append(check("fallrisk normal Chinese label", res["label"], "低"))
+    good.append(check("fallrisk full confidence", res["confidence"], 1.0))
+    good.append(check("fallrisk all features used", res["feature_count"], 7))
+    good.append(check("fallrisk no fallback", res["fallback_2d"], False))
+    good.append(check("fallrisk flagged non-clinical",
+                      res["non_clinical"], True))
+    good.append(check("fallrisk disclaimer says non-diagnosis",
+                      "非医学诊断" in res["disclaimer"], True))
+    good.append(check("fallrisk contributions bounded",
+                      all(0.0 <= c["subscore"] <= 1.0
+                          for c in res["contributions"].values()), True))
+    text = threed.format_fall_risk(res)
+    good.append(check("fallrisk text non-clinical",
+                      "非医学诊断" in text, True))
+    good.append(check("fallrisk text shows low", "低" in text, True))
+    good.append(check("fallrisk text no double period",
+                      "。。" not in text, True))
+
+    # Level bands on graded metric sets (index deterministic).
+    fair = dict(m, gait_speed_mps=0.8, cadence_spm=85,
+                stride_length_cv_pct=6.0, double_support_pct=28.0,
+                trunk_lean_3d_deg=10.0, com_sway_ml_m=0.04,
+                step_symmetry_pct=10.0)
+    poor = dict(m, gait_speed_mps=0.5, cadence_spm=70,
+                stride_length_cv_pct=10.0, double_support_pct=38.0,
+                trunk_lean_3d_deg=15.0, com_sway_ml_m=0.06,
+                step_symmetry_pct=18.0)
+    rf = threed.fall_risk_index(fair)
+    rp = threed.fall_risk_index(poor)
+    good.append(check("fallrisk fair band",
+                      bool(33 < rf["index"] <= 66 and rf["level"] == "fair"),
+                      True))
+    good.append(check("fallrisk poor band",
+                      bool(rp["index"] > 66 and rp["level"] == "poor"), True))
+    good.append(check("fallrisk index bounded 0-100",
+                      all(0 <= r["index"] <= 100 for r in (res, rf, rp)),
+                      True))
+
+    # Monotonicity: slowing down cannot reduce the index.
+    slower = dict(m, gait_speed_mps=0.4)
+    good.append(check("fallrisk slower gait raises index",
+                      threed.fall_risk_index(slower)["index"]
+                      >= res["index"], True))
+    # A single clearly-bad feature still appears in the reasons.
+    asym = dict(m, step_symmetry_pct=20.0)
+    good.append(check("fallrisk asymmetry reason reported",
+                      any("对称" in r
+                          for r in threed.fall_risk_index(asym)["reasons"]),
+                      True))
+    # Missing one feature renormalises and lowers confidence slightly.
+    partial = dict(m)
+    partial.pop("step_symmetry_pct")
+    rpart = threed.fall_risk_index(partial)
+    good.append(check("fallrisk missing feature count 6",
+                      rpart["feature_count"], 6))
+    good.append(check("fallrisk missing feature confidence <1",
+                      bool(rpart["confidence"] < 1.0), True))
+
+    # Suppression: no data, insufficient walk, low coverage -> 2D fallback.
+    rnone = threed.fall_risk_index(None)
+    good.append(check("fallrisk none insufficient", rnone["level"],
+                      "insufficient"))
+    good.append(check("fallrisk none no index", rnone["index"], None))
+    good.append(check("fallrisk none fallback", rnone["fallback_2d"], True))
+    rins = threed.fall_risk_index(dict(m, sufficient=False))
+    good.append(check("fallrisk insufficient walk suppressed",
+                      bool(rins["index"] is None and rins["fallback_2d"]),
+                      True))
+    slow_cov = threed.fall_risk_index(dict(m, coverage=0.3))
+    good.append(check("fallrisk low coverage suppressed",
+                      bool(slow_cov["index"] is None
+                           and slow_cov["fallback_2d"]), True))
+    good.append(check("fallrisk insufficient text non-clinical",
+                      "非医学诊断" in threed.format_fall_risk(rins), True))
+    good.append(check("fallrisk insufficient text says data lacking",
+                      "数据不足" in threed.format_fall_risk(rins), True))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -979,7 +1114,8 @@ def main():
                test_head_authority(), test_health_gait_pipeline(),
                test_health_pointcloud_pipeline(),
                test_health_threed_pipeline(),
-               test_health_threed_gait3d()]
+               test_health_threed_gait3d(),
+               test_health_threed_fallrisk()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

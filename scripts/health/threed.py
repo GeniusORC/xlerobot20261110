@@ -439,11 +439,13 @@ def analyze_3d(series, duration=None, fps=None, contact_height=0.04,
     contacts.sort(key=lambda c: c[0])
 
     step_lengths = []
+    step_by_foot = {"la": [], "ra": []}
     for i in range(1, len(contacts)):
         if contacts[i][1] != contacts[i - 1][1]:
             d = abs(contacts[i][2] - contacts[i - 1][2])
             if d > 1e-6:
                 step_lengths.append(d)
+                step_by_foot[contacts[i][1]].append(d)
     per_foot = {}
     for _tt, name, pos in contacts:
         per_foot.setdefault(name, []).append(pos)
@@ -453,6 +455,19 @@ def analyze_3d(series, duration=None, fps=None, contact_height=0.04,
             d = abs(positions[i] - positions[i - 1])
             if d > 1e-6:
                 stride_lengths.append(d)
+    stride_sd = stride_cv = None
+    if len(stride_lengths) >= 2:
+        mean_stride = float(np.mean(stride_lengths))
+        stride_sd = float(np.std(stride_lengths, ddof=1))
+        if mean_stride > 1e-6:
+            stride_cv = 100.0 * stride_sd / mean_stride
+    step_left = _mean_or_none(step_by_foot["la"])
+    step_right = _mean_or_none(step_by_foot["ra"])
+    step_symmetry = None
+    if step_left is not None and step_right is not None:
+        denom = (step_left + step_right) / 2.0
+        if denom > 1e-6:
+            step_symmetry = abs(step_left - step_right) / denom * 100.0
 
     # -- base of support (stride width) -----------------------------------
     both = stance["la"] & stance["ra"] & valid_foot["la"] & valid_foot["ra"]
@@ -528,7 +543,15 @@ def analyze_3d(series, duration=None, fps=None, contact_height=0.04,
         "cadence_spm": (round(len(contacts) / span * 60.0, 1)
                         if span > 0 else None),
         "step_length_3d_m": _mean_or_none(step_lengths),
+        "step_length_left_m": step_left,
+        "step_length_right_m": step_right,
+        "step_symmetry_pct": (round(step_symmetry, 1)
+                              if step_symmetry is not None else None),
         "stride_length_3d_m": _mean_or_none(stride_lengths),
+        "stride_length_sd_m": (round(stride_sd, 3)
+                               if stride_sd is not None else None),
+        "stride_length_cv_pct": (round(stride_cv, 1)
+                                 if stride_cv is not None else None),
         "stride_width_m": _mean_or_none(widths),
         "foot_clearance_m": _mean_or_none(clearances),
         "foot_clearance_max_m": (round(max(clearances), 3)
@@ -544,3 +567,160 @@ def analyze_3d(series, duration=None, fps=None, contact_height=0.04,
     }
     out.update(com_metrics)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Non-clinical fall-risk screening index (P4)
+# ---------------------------------------------------------------------------
+# Transparent, rule-based screen. Each feature ramps from 0 (at or inside the
+# "good" value) to 1 (at or beyond the "poor" value); the weighted mean becomes
+# a 0-100 index. Thresholds are internal baselines for trend screening, NOT
+# clinical cut-offs. This is not a diagnosis or a validated fall predictor.
+FALL_RISK_FEATURES = [
+    # key, label, phrase, direction, good, poor, weight, value format
+    ("gait_speed_mps", "步速", "偏慢", "low", 1.00, 0.40, 0.22, "{:.2f} m/s"),
+    ("cadence_spm", "步频", "偏低", "low", 95.0, 65.0, 0.10, "{:.0f} 步/分"),
+    ("stride_length_cv_pct", "步幅变异性", "偏高", "high", 3.0, 12.0, 0.18,
+     "{:.1f}%"),
+    ("double_support_pct", "双支撑时间占比", "偏高", "high", 20.0, 40.0,
+     0.14, "{:.0f}%"),
+    ("trunk_lean_3d_deg", "躯干前倾", "明显", "high", 5.0, 20.0, 0.12,
+     "{:.0f}°"),
+    ("com_sway_ml_m", "左右重心摆动", "偏大", "high", 0.02, 0.08, 0.14,
+     "{:.2f} m"),
+    ("step_symmetry_pct", "步态左右对称性", "偏差", "high", 5.0, 20.0, 0.10,
+     "{:.0f}%"),
+]
+
+FALL_RISK_DISCLAIMER = "跌倒风险筛查（趋势参考，非医学诊断）"
+FALL_RISK_NOTE = ("加权规则评分；阈值来自内部基线而非临床切点，仅用于同一人"
+                  "多次复测的趋势参考，不能替代专业评估。")
+
+
+def _ramp_subscore(value, direction, good, poor):
+    """Map a feature to 0 (good) .. 1 (poor), clipped; ``None`` if unusable."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(v):
+        return None
+    if direction == "low":          # lower is worse: good > poor
+        span = good - poor
+        s = (good - v) / span if abs(span) > 1e-9 else 0.0
+    else:                           # higher is worse: poor > good
+        span = poor - good
+        s = (v - good) / span if abs(span) > 1e-9 else 0.0
+    return float(np.clip(s, 0.0, 1.0))
+
+
+def _fall_risk_result(index, level, label, confidence, contributions, reasons,
+                      fallback_2d, raw_score=None):
+    return {
+        "index": index,
+        "level": level,
+        "label": label,
+        "confidence": round(float(confidence), 2),
+        "raw_score": (round(float(raw_score), 3)
+                      if raw_score is not None else None),
+        "feature_count": len(contributions),
+        "contributions": contributions,
+        "reasons": reasons,
+        "fallback_2d": bool(fallback_2d),
+        "non_clinical": True,
+        "disclaimer": FALL_RISK_DISCLAIMER,
+        "note": FALL_RISK_NOTE,
+    }
+
+
+def fall_risk_index(metrics_3d):
+    """Transparent non-clinical 0-100 fall-risk screening index.
+
+    ``metrics_3d`` is an :func:`analyze_3d` result. The index is the weighted
+    mean of per-feature ramps (``FALL_RISK_FEATURES``): 0 means every feature
+    is inside the internal good range, 100 means all are at or beyond the
+    internal poor range. Confidence combines 3D coverage with how much of the
+    feature set was available; when it is low the score is withheld
+    (``index=None``, ``fallback_2d=True``) so the caller shows the 2D result.
+
+    **This is not a medical diagnosis or a clinically validated predictor.**
+    It exists to track one person's own trend across repeat sessions.
+    """
+    if not metrics_3d:
+        return _fall_risk_result(
+            None, "insufficient", "数据不足", 0.0, {},
+            ["没有可用的 3D 步态数据。"], True)
+    coverage = float(metrics_3d.get("coverage", 0) or 0)
+    if not metrics_3d.get("sufficient", False):
+        return _fall_risk_result(
+            None, "insufficient", "数据不足", coverage, {},
+            ["3D 步态采集不足（步数或有效帧偏少），本次以 2D 结果为准。"],
+            True)
+
+    total_weight = sum(f[6] for f in FALL_RISK_FEATURES)
+    contributions = {}
+    weighted = 0.0
+    weight_used = 0.0
+    for key, label, phrase, direction, good, poor, weight, fmt in \
+            FALL_RISK_FEATURES:
+        sub = _ramp_subscore(metrics_3d.get(key), direction, good, poor)
+        if sub is None:
+            continue
+        value = float(metrics_3d[key])
+        contributions[key] = {
+            "label": label,
+            "value": round(value, 3),
+            "subscore": round(sub, 3),
+            "weight": weight,
+            "text": f"{label}{phrase}（{fmt.format(value)}）",
+        }
+        weighted += weight * sub
+        weight_used += weight
+
+    confidence = coverage * (weight_used / total_weight if total_weight else 0.0)
+    if not contributions or weight_used < 0.4 or confidence < 0.5:
+        reasons = []
+        if coverage < 0.5:
+            reasons.append("3D 覆盖不足，置信度偏低。")
+        if len(contributions) < 3:
+            reasons.append("可用的 3D 步态指标过少。")
+        reasons.append("本次不建议给出 3D 跌倒风险指数，以 2D 结果为准。")
+        return _fall_risk_result(None, "insufficient", "数据不足", confidence,
+                                 contributions, reasons, True)
+
+    raw = weighted / weight_used
+    index = int(round(100.0 * raw))
+    if index <= 33:
+        level, label = "good", "低"
+    elif index <= 66:
+        level, label = "fair", "中"
+    else:
+        level, label = "poor", "高"
+
+    ranked = sorted(contributions.items(),
+                    key=lambda kv: kv[1]["subscore"] * kv[1]["weight"],
+                    reverse=True)
+    reasons = [c["text"] for _k, c in ranked if c["subscore"] >= 0.4][:3]
+    if not reasons:
+        reasons = ["各项 3D 步态指标总体处于内部良好区间。"]
+    return _fall_risk_result(index, level, label, confidence, contributions,
+                             reasons, False, raw)
+
+
+def format_fall_risk(result):
+    """Human-readable, explicitly non-clinical summary for report/UI."""
+    if not result:
+        return ("跌倒风险筛查：暂无可用的 3D 数据，本次以 2D 结果为准。"
+                "（趋势参考，非医学诊断）")
+    if result.get("index") is None:
+        body = "；".join(result.get("reasons", []))
+        return f"跌倒风险筛查：数据不足。{body}（趋势参考，非医学诊断）"
+    lines = [
+        f"跌倒风险筛查（趋势参考，非医学诊断）：{result['label']}"
+        f"（{result['index']}/100，置信度 {result['confidence']:.0%}）"
+    ]
+    if result.get("reasons"):
+        reasons = [r.rstrip("。") for r in result["reasons"]]
+        lines.append("主要依据：" + "；".join(reasons) + "。")
+    lines.append(FALL_RISK_NOTE)
+    return "\n".join(lines)

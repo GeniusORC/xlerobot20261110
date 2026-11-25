@@ -1,11 +1,11 @@
 # 3D point-cloud gait & fall-risk analysis — design plan
 
 Status: **in progress** — P1 (`health/pointcloud.py`), P2 (`health/threed.py`:
-skeleton/frame/CoM) and P3 (`threed.analyze_3d`: 3D gait events/metrics) are
-implemented and covered by the offline harness (204 checks). P4 fall-risk
-index, P5 capture/store/UI integration and P6 live validation remain. Drives
-the grant requirement "Depth → point cloud (XYZ)" for the fixed health
-station.
+skeleton/frame/CoM), P3 (`threed.analyze_3d`: 3D gait events/metrics) and P4
+(`threed.fall_risk_index` + non-clinical report, with 2D fallback) are
+implemented and covered by the offline harness (238 checks). P5 capture/store/
+UI integration and P6 live validation remain. Drives the grant requirement
+"Depth → point cloud (XYZ)" for the fixed health station.
 
 > Scope honesty: this is a Route A system/feasibility upgrade. There is **no
 > clinical ground truth** (no IMU/markers, no validated cohort), so every
