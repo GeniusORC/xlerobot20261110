@@ -826,13 +826,160 @@ def test_health_threed_pipeline():
     return all(good)
 
 
+def test_health_threed_gait3d():
+    """Offline temporal 3D gait events/metrics on a synthetic steady walk.
+
+    Builds an analytic walk (known stride/step length, base-of-support width,
+    swing clearance and speed) and feeds it through the real
+    ``frame_pose -> analyze_3d`` chain, so the test covers P2+P3 together.
+    Checks the closed-form metric values, that double support grows with
+    stance fraction, the body-frame cross-check against the 2D pipeline, and
+    the insufficient-data fallback.
+    """
+    import numpy as np
+    from health import gait, threed
+
+    good = []
+    FPS, DUR, TC, S = 50.0, 6.0, 1.0, 1.2
+    STEP = S / 2.0
+    V = S / TC
+    STANCE_H, CLEAR, Z0, D = 0.02, 0.10, 1.8, 0.6
+    ground = {"normal": np.array([0.0, -1.0, 0.0], np.float32), "d": D}
+
+    def foot_traj(t, ct, cx, stance_frac):
+        i = int(np.searchsorted(ct, t, side="right") - 1)
+        i = max(0, min(i, len(ct) - 2))
+        t0, x0, t1 = ct[i], cx[i], ct[i + 1]
+        stance_end = t0 + stance_frac * TC
+        if t <= stance_end:
+            return x0, STANCE_H
+        u = min(max((t - stance_end) / max(t1 - stance_end, 1e-9), 0.0), 1.0)
+        e = u * u * (3 - 2 * u)          # smoothstep swing
+        return x0 + S * e, STANCE_H + CLEAR * np.sin(np.pi * u)
+
+    def make_walk(stance_frac):
+        n = int(DUR * FPS)
+        t = 0.02 + np.arange(n) / FPS
+        ctL = np.array([k * TC for k in range(-2, 16)], float)
+        cxL = np.array([k * S for k in range(-2, 16)], float)
+        ctR = np.array([k * TC + TC / 2 for k in range(-2, 16)], float)
+        cxR = np.array([k * S + STEP for k in range(-2, 16)], float)
+        bundles, bf_l, bf_r = [], [], []
+        for ti in t:
+            sL, hL = foot_traj(ti, ctL, cxL, stance_frac)
+            sR, hR = foot_traj(ti, ctR, cxR, stance_frac)
+            hip = V * ti
+            com_up = 0.9 + 0.02 * np.sin(2 * np.pi * ti / TC)
+            jg = {
+                "la": (-0.10, hL, Z0 + sL), "ra": (0.10, hR, Z0 + sR),
+                "lh": (-0.10, com_up - 0.10, Z0 + hip),
+                "rh": (0.10, com_up - 0.10, Z0 + hip),
+                "lk": (-0.10, (com_up - 0.10 + hL) / 2, Z0 + (hip + sL) / 2),
+                "rk": (0.10, (com_up - 0.10 + hR) / 2, Z0 + (hip + sR) / 2),
+                "ls": (-0.18, com_up + 0.45, Z0 + hip),
+                "rs": (0.18, com_up + 0.45, Z0 + hip),
+                "nose": (0.0, com_up + 0.65, Z0 + hip),
+            }
+            # ground-frame (right, height, fwd) -> OpenCV camera (x, y, z)
+            joints_cam = {k: np.array([r, D - h, f])
+                          for k, (r, h, f) in jg.items()}
+            bundle = threed.frame_pose(joints_cam, ground)
+            bundle["t"] = round(float(ti), 4)
+            bundles.append(bundle)
+            bf_l.append(sL - hip)
+            bf_r.append(sR - hip)
+        return bundles, np.array(bf_l), np.array(bf_r), t
+
+    # -- Fixture A: normal walk, stance 50%, exact known geometry ----------
+    series_a, bf_l, bf_r, t = make_walk(0.5)
+    ma = threed.analyze_3d(series_a)
+    good.append(check("gait3d sufficient", ma["sufficient"], True))
+    good.append(check("gait3d not fallback", ma["fallback_2d"], False))
+    good.append(check("gait3d full coverage", ma["coverage"], 1.0))
+    good.append(check("gait3d direction from CoM",
+                      ma["walk_dir_basis"], "com_displacement"))
+    good.append(check("gait3d step count ~12",
+                      bool(11 <= ma["step_count"] <= 13), True))
+    good.append(check("gait3d cadence ~120spm",
+                      bool(105.0 <= ma["cadence_spm"] <= 135.0), True))
+    good.append(check("gait3d step length ~0.6m",
+                      bool(ma["step_length_3d_m"] is not None
+                           and abs(ma["step_length_3d_m"] - 0.6) < 0.05), True))
+    good.append(check("gait3d stride = 2*step",
+                      bool(ma["stride_length_3d_m"] is not None
+                           and abs(ma["stride_length_3d_m"]
+                                   - 2 * ma["step_length_3d_m"]) < 0.1), True))
+    good.append(check("gait3d base-of-support ~0.2m",
+                      bool(abs(ma["stride_width_m"] - 0.2) < 0.03), True))
+    good.append(check("gait3d foot clearance ~0.12m",
+                      bool(abs(ma["foot_clearance_max_m"] - 0.12) < 0.02), True))
+    good.append(check("gait3d speed ~1.2m/s",
+                      bool(abs(ma["gait_speed_mps"] - 1.2) < 0.1), True))
+    good.append(check("gait3d displacement ~7.2m",
+                      bool(abs(ma["displacement_m"] - 7.2) < 0.4), True))
+    good.append(check("gait3d vertical CoM excursion present",
+                      bool(0.005 < ma["com_excursion_vertical_m"] < 0.10), True))
+    good.append(check("gait3d ML CoM sway near zero",
+                      bool(ma["com_sway_ml_m"] < 0.02), True))
+    good.append(check("gait3d AP CoM sway small",
+                      bool(ma["com_sway_ap_m"] < 0.10), True))
+    good.append(check("gait3d upright trunk lean",
+                      bool(abs(ma["trunk_lean_3d_deg"]) < 2.0), True))
+
+    # Body-frame cross-check against the current 2D metric pipeline.
+    series2d = [{"t": float(t[i]), "bf_l": float(bf_l[i]),
+                 "bf_r": float(bf_r[i]), "dist_m": 2.0, "hip_x_m": 0.0}
+                for i in range(len(t))]
+    md = gait.metric_depth_metrics(series2d)
+    ratio = (ma["step_length_3d_m"] / md["step_length_m"]
+             if md.get("step_length_m") else 0.0)
+    good.append(check("gait3d 3D/2D step length agree (0.8-1.2)",
+                      bool(0.8 < ratio < 1.2), True))
+
+    # -- Fixture B: longer stance -> more double support -------------------
+    series_b, _, _, _ = make_walk(0.7)
+    mb = threed.analyze_3d(series_b)
+    good.append(check("gait3d longer stance still sufficient",
+                      mb["sufficient"], True))
+    good.append(check("gait3d double support rises with stance fraction",
+                      bool(mb["double_support_pct"]
+                           > ma["double_support_pct"] + 15.0), True))
+    good.append(check("gait3d double support plausible for 70% stance",
+                      bool(35.0 < mb["double_support_pct"] < 70.0), True))
+    good.append(check("gait3d stance time grows, swing shrinks",
+                      bool(mb["stance_s"] > ma["stance_s"]
+                           and mb["swing_s"] < ma["swing_s"]), True))
+    good.append(check("gait3d step length stable across stance fraction",
+                      bool(abs(mb["step_length_3d_m"]
+                               - ma["step_length_3d_m"]) < 0.05), True))
+
+    # -- Insufficient / degenerate input -----------------------------------
+    good.append(check("gait3d empty -> None", threed.analyze_3d([]), None))
+    one = [{"t": 0.0, "joints_ground": {"la": (0, 0.02, 0),
+                                        "ra": (0.2, 0.02, 0)}}]
+    mo = threed.analyze_3d(one)
+    good.append(check("gait3d single frame insufficient",
+                      mo["sufficient"], False))
+    good.append(check("gait3d single frame falls back to 2D",
+                      mo["fallback_2d"], True))
+    good.append(check("gait3d single frame step length None",
+                      mo["step_length_3d_m"], None))
+    nog = threed.analyze_3d([{"t": i * 0.1} for i in range(20)])
+    good.append(check("gait3d missing joints insufficient",
+                      nog["sufficient"], False))
+    good.append(check("gait3d missing joints zero coverage",
+                      nog["coverage"], 0.0))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
                test_track_manager_state(), test_track_manager_concurrency(),
                test_head_authority(), test_health_gait_pipeline(),
                test_health_pointcloud_pipeline(),
-               test_health_threed_pipeline()]
+               test_health_threed_pipeline(),
+               test_health_threed_gait3d()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 
