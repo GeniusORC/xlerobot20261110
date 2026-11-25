@@ -1343,6 +1343,205 @@ def test_health_store_3d():
     return all(good)
 
 
+def test_health_live_cloud():
+    """Offline locks for the browser live-3D preview (health.livecloud).
+
+    Covers the display coordinate transform in both frames, the binary
+    payload encoding, the throttle/cache/busy-lock behaviour, the full
+    ``build`` path with a fake depth source (success + missing-depth error),
+    the Flask route wiring, and the view structure (canvas, endpoint,
+    non-clinical wording, moving-camera warning).
+    """
+    import base64
+
+    import numpy as np
+    from health import livecloud, pointcloud as pc, state, views
+
+    good = []
+    saved_state = {k: state.STATE.get(k) for k in
+                   ("source", "track", "follow")}
+    real_build = livecloud.build
+    real_source_cls = livecloud.source.Source
+    real_backend = pc.BACKEND
+    try:
+        # -- display_cloud: ground frame keeps real heights, centred --------
+        ground = {"normal": np.array([0.0, -1.0, 0.0], np.float32),
+                  "d": 0.6, "inlier_ratio": 0.9, "rmse": 0.003}
+        rng = np.random.default_rng(7)
+        body_cam = np.column_stack([
+            rng.uniform(-0.4, 0.4, 3000),
+            0.6 - rng.uniform(0.0, 1.8, 3000),   # camera +Y down -> heights
+            rng.uniform(1.5, 2.5, 3000),
+        ]).astype(np.float32)
+        pts, mode = livecloud.display_cloud(body_cam, ground)
+        good.append(check("livecloud ground mode label", mode, "ground"))
+        good.append(check("livecloud ground heights >= 0",
+                          bool((pts[:, 1] >= -1e-5).all()), True))
+        good.append(check("livecloud ground max height ~1.8",
+                          bool(abs(float(pts[:, 1].max()) - 1.8) < 0.1), True))
+        good.append(check("livecloud centred x median ~0",
+                          bool(abs(float(np.median(pts[:, 0]))) < 0.05), True))
+        good.append(check("livecloud centred z median ~0",
+                          bool(abs(float(np.median(pts[:, 2]))) < 0.05), True))
+        good.append(check("livecloud point cap",
+                          pts.shape[0] <= livecloud.MAX_POINTS, True))
+        pts_cap, _ = livecloud.display_cloud(body_cam, ground, max_points=300)
+        good.append(check("livecloud explicit cap 300",
+                          pts_cap.shape[0] <= 300, True))
+
+        # -- display_cloud: camera fallback flips Y and rests at y=0 --------
+        pts_c, mode_c = livecloud.display_cloud(body_cam, None)
+        good.append(check("livecloud camera mode label", mode_c, "camera"))
+        good.append(check("livecloud camera y flipped and floored at 0",
+                          bool(abs(float(pts_c[:, 1].min())) < 1e-6), True))
+
+        # -- main-cluster isolation drops a distant second person/desk ------
+        rng2 = np.random.default_rng(11)
+        main_p = np.column_stack([
+            rng2.uniform(-0.3, 0.3, 400),
+            0.6 - rng2.uniform(0.1, 1.7, 400),
+            2.0 + rng2.uniform(-0.2, 0.2, 400)])
+        far_p = np.column_stack([
+            3.2 + rng2.uniform(-0.3, 0.3, 200),
+            0.6 - rng2.uniform(0.1, 1.7, 200),
+            2.0 + rng2.uniform(-0.2, 0.2, 200)])
+        two = np.vstack([main_p, far_p]).astype(np.float32)
+        kept = livecloud._isolate_main_cluster(two, ground)
+        good.append(check("livecloud isolation removes far cluster",
+                          bool(kept.shape[0] < two.shape[0]
+                               and kept.shape[0] >= 20), True))
+        good.append(check("livecloud isolation keeps near cluster only",
+                          bool(np.abs(kept[:, 0]).max() < 1.5), True))
+
+        # -- encode_payload round-trips float32 little-endian XYZ -----------
+        payload = livecloud.encode_payload(pts, "ground", {"backend": "numpy"})
+        raw = np.frombuffer(base64.b64decode(payload["points"]), dtype="<f4")
+        good.append(check("livecloud payload count",
+                          payload["count"], int(pts.shape[0])))
+        good.append(check("livecloud payload round-trip",
+                          bool(np.allclose(raw.reshape(-1, 3), pts,
+                                           atol=1e-6)), True))
+        good.append(check("livecloud payload dtype tag",
+                          payload["dtype"], "float32le"))
+
+        # -- throttle: two rapid calls share one build ----------------------
+        calls = {"n": 0}
+
+        def fake_build(max_points=6000, stride=5):
+            calls["n"] += 1
+            return {"ok": True, "ts": calls["n"], "count": 1,
+                    "frame": "ground", "points": ""}
+
+        livecloud.build = fake_build
+        livecloud.reset_cache()
+        livecloud.snapshot()
+        livecloud.snapshot()
+        good.append(check("livecloud throttle shares one build",
+                          calls["n"], 1))
+        livecloud.reset_cache()
+        livecloud.snapshot(min_interval=0.0)
+        good.append(check("livecloud reset forces rebuild", calls["n"], 2))
+
+        # -- busy lock: a held lock returns a payload without building ------
+        livecloud.reset_cache()
+        livecloud._LOCK.acquire()
+        try:
+            busy = livecloud.snapshot()
+        finally:
+            livecloud._LOCK.release()
+        good.append(check("livecloud busy does not build", calls["n"], 2))
+        good.append(check("livecloud busy payload ok flag",
+                          bool(busy.get("ok") is False), True))
+        # Restore the real build before the synthetic-source integration test.
+        livecloud.build = real_build
+        livecloud.reset_cache()
+
+        # -- build() with a fake depth source: synthetic floor + person -----
+        H, W = 480, 640
+        fx = fy = 386.0
+        cx, cy = 320.0, 240.0
+        scale = 0.001
+        depth = np.zeros((H, W), np.uint16)
+        uu, vv = np.meshgrid(np.arange(W), np.arange(H))
+        floor_rows = vv > cy
+        z_floor = 0.6 * fy / np.maximum(vv - cy, 1)
+        depth[floor_rows] = np.clip(z_floor[floor_rows] / scale, 1, 65535)
+        depth[40:350, 280:360] = 2000  # standing person at z = 2 m
+
+        class FakeSource:
+            def __init__(self, source, depth=False):
+                self.depth_scale = scale
+
+            def read(self):
+                return np.zeros((H, W, 3), np.uint8)
+
+            def read_depth(self):
+                return depth, (fx, fy, cx, cy)
+
+        livecloud.source.Source = FakeSource
+        state.STATE["source"] = "fake://head"
+        state.STATE["track"] = False
+        state.STATE["follow"] = False
+        livecloud.reset_cache()  # drop throttle leftovers from the blocks above
+        ok_payload = livecloud.build()
+        good.append(check("livecloud build ok", ok_payload["ok"], True))
+        good.append(check("livecloud build ground frame",
+                          ok_payload["frame"], "ground"))
+        good.append(check("livecloud build has points",
+                          ok_payload["count"] > 20, True))
+        good.append(check("livecloud build moving flag",
+                          ok_payload["moving"], False))
+        good.append(check("livecloud build backend tag",
+                          ok_payload["backend"] in ("open3d", "numpy"), True))
+        state.STATE["track"] = True
+        ok_payload = livecloud.build()
+        good.append(check("livecloud build moving flag when tracking",
+                          ok_payload["moving"], True))
+
+        class EmptySource(FakeSource):
+            def read_depth(self):
+                return None, None
+
+        livecloud.source.Source = EmptySource
+        bad = livecloud.build()
+        good.append(check("livecloud build missing depth graceful",
+                          bad["ok"], False))
+        good.append(check("livecloud build Chinese error",
+                          "深度" in bad["error"], True))
+
+        # -- Flask route wiring (test client, no server needed) -------------
+        livecloud.build = real_build
+        livecloud.reset_cache()
+        state.STATE["track"] = False
+        from health import app as health_app
+        client = health_app.app.test_client()
+        r = client.get("/api/cloud/live?max=999999")
+        good.append(check("livecloud route 200", r.status_code, 200))
+        body = r.get_json()
+        good.append(check("livecloud route json payload",
+                          isinstance(body, dict) and "ok" in body, True))
+
+        # -- view structure --------------------------------------------------
+        good.append(check("views has cloud canvas",
+                          'id="cloud"' in views.HTML, True))
+        good.append(check("views calls live cloud endpoint",
+                          "/api/cloud/live" in views.HTML, True))
+        good.append(check("views has cloud toggle",
+                          "toggleCloud" in views.HTML, True))
+        good.append(check("views keeps non-diagnosis wording",
+                          "非诊断" in views.HTML, True))
+        good.append(check("views has moving-camera warning",
+                          'id="cloud_warn"' in views.HTML, True))
+    finally:
+        livecloud.build = real_build
+        livecloud.source.Source = real_source_cls
+        pc.BACKEND = real_backend
+        livecloud.reset_cache()
+        for k, v in saved_state.items():
+            state.STATE[k] = v
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -1353,7 +1552,8 @@ def main():
                test_health_threed_gait3d(),
                test_health_threed_fallrisk(),
                test_health_capture_3d_bridge(),
-               test_health_store_3d()]
+               test_health_store_3d(),
+               test_health_live_cloud()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

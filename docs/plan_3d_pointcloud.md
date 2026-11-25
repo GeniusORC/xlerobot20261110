@@ -170,6 +170,32 @@ route; no new endpoint or DB column is required.
 6. **P6** live hardware validation with a person present: compare 3D vs 2D on
    the same walk, inspect ground-plane fit and CoM stability. No physical/
    clinical claims before this gate.
+7. **P7** live browser 3D preview (`livecloud.py` + self-contained WebGL
+   viewport); display-only, no persistence and no change to capture metrics.
+
+## 8b. Live 3D preview (P7)
+
+The capture pipeline was real-time from P1 onward (depth→XYZ per frame), but
+the page only exposed the 2D MJPEG stream plus post-session artifacts. P7 adds
+a browser viewport without any external JavaScript/CDN dependency.
+
+- `health/livecloud.py`: on-demand `snapshot()` → depth fetch, ground fit, body
+  segmentation, main-cluster isolation (1.1 m lateral/forward radius around the
+  median body position, so desks/other people at body height are excluded),
+  voxel downsample to ≤ 6000 points and ground-frame conversion. A lock +
+  0.18 s throttle + one-frame cache bounds the cost to ~5 fps even with several
+  tabs open; failures return `{"ok": false, "error": ...}` in Chinese.
+- `GET /api/cloud/live?max=6000`: JSON payload of base64 float32-LE XYZ in
+  display coordinates (`x` right, `y` height above the floor, `z` forward,
+  body-centred; camera-frame fallback hides the floor grid). Nothing is
+  written to disk or the database.
+- `views.HTML`: dependency-free WebGL canvas (orbit-drag, wheel zoom,
+  double-click reset), height-based point colours, floor grid/axes, live fps
+  and point count, "刷新一帧" single-shot button, and a yellow warning when
+  head/base following is on (`moving: true`) or the ground fit failed.
+- The viewport is explicitly labelled "下采样预览，非诊断"; validated gait
+  metrics still come only from a completed capture session.
+- Hidden tabs pause both the MJPEG stream and the cloud polling loop.
 
 ## 8a. Backend adapter (Open3D vs. numpy — same public API)
 
@@ -227,4 +253,10 @@ feasibility check, so the expected values are analytic rather than empirical.
 - No IMU/marker ground truth and no clinical cohort → the index validates
   pipeline behaviour, not predictive validity.
 - RANSAC ground assumes an approximately planar floor within view.
+- The ground plane is fitted once per capture while the head/base are static;
+  head tracking or base following invalidates the camera-frame plane until
+  periodic refitting is added. The live preview surfaces a yellow warning
+  whenever either follow mode is on; no moving-camera metric is claimed.
+- The live preview is a display-only, throttled/downsampled view; it is not a
+  measurement source and never feeds the stored 3D metrics.
 - Open3D/numpy-2 ABI must be proven in an isolated venv before installation.

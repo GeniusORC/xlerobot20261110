@@ -58,6 +58,21 @@ canvas#trend{width:100%;height:260px;background:#141416;border-radius:8px;margin
 .frmeta{color:#bbb;font-size:12px;margin-top:4px}
 .frnoclaim{color:#f2c069;font-size:12px;margin-top:4px}
 .files a{color:#89c7b2}
+.cloudhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cloudhead h3{margin:0}
+.cloudbtn{background:#357;color:#fff;font-size:13px;padding:8px 14px;margin:0}
+.cloudbtn.on{background:#08c}
+.cloudonce{background:#333;color:#ddd;font-size:13px;padding:8px 14px;margin:0}
+.cloudstatus{font-size:12px;color:#9c9}
+.cloudwrap{position:relative;margin-top:10px}
+canvas#cloud{width:100%;height:380px;background:#0d0f11;border-radius:8px;display:block;
+  cursor:grab;touch-action:none}
+canvas#cloud:active{cursor:grabbing}
+.cloudmsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  color:#888;font-size:14px;pointer-events:none;text-align:center;padding:0 20px}
+.cloudwarn{margin-top:8px;font-size:12px;color:#f2c069;background:#2a2410;
+  border:1px solid #6b5318;border-radius:6px;padding:6px 9px}
+.cloudfoot{font-size:12px;color:#888;margin-top:6px;line-height:1.5}
 </style></head><body>
 <h1>固定健康站 <small>· 机器人停稳 + D455 彩色/深度 + MediaPipe</small></h1>
 <div class="grid">
@@ -125,6 +140,21 @@ canvas#trend{width:100%;height:260px;background:#141416;border-radius:8px;margin
     <img id="pose" style="display:none">
     <img id="gait" style="display:none">
   </div>
+</div>
+<div class="card" style="margin-top:16px">
+  <div class="cloudhead">
+    <h3>实时 3D 点云 <small>· 下采样预览，非诊断</small></h3>
+    <button id="btn_cloud" class="cloudbtn" onclick="toggleCloud()">实时 3D：关</button>
+    <button id="btn_cloud_once" class="cloudonce" onclick="refreshCloud()">刷新一帧</button>
+    <span id="cloud_status" class="cloudstatus">未开启</span>
+  </div>
+  <div class="cloudwrap">
+    <canvas id="cloud" width="900" height="380"></canvas>
+    <div id="cloud_msg" class="cloudmsg">开启后显示当前帧的下采样点云（约 5 fps）。</div>
+  </div>
+  <div id="cloud_warn" class="cloudwarn" style="display:none"></div>
+  <div class="cloudfoot">仅显示当前深度帧的人体点云；步态指标以采集结果为准。
+    拖动旋转 · 滚轮缩放 · 双击复位。点云不会保存。</div>
 </div>
 <div class="card" style="margin-top:16px">
   <h3 style="margin-top:0">历史记录（已保存到 SQLite）</h3>
@@ -297,6 +327,277 @@ async function loadSession(id){
     if(j.latest) renderLatest(j.latest);
   }catch(e){}
 }
+
+// ---- live 3D point cloud (self-contained WebGL, no external library) ----
+const POINT_VS=`
+attribute vec3 aPos;
+attribute float aH;
+uniform mat4 uMVP;
+uniform float uSize;
+varying float vH;
+void main(){
+  gl_Position=uMVP*vec4(aPos,1.0);
+  gl_PointSize=uSize;
+  vH=aH;
+}`;
+const POINT_FS=`
+precision mediump float;
+varying float vH;
+void main(){
+  vec2 d=gl_PointCoord-vec2(0.5);
+  if(dot(d,d)>0.25) discard;
+  vec3 lo=vec3(0.16,0.42,0.72);
+  vec3 mid=vec3(0.16,0.65,0.45);
+  vec3 hi=vec3(0.95,0.75,0.35);
+  vec3 c=vH<0.5?mix(lo,mid,vH*2.0):mix(mid,hi,(vH-0.5)*2.0);
+  gl_FragColor=vec4(c,0.95);
+}`;
+const GRID_VS=`
+attribute vec3 aPos;
+uniform mat4 uMVP;
+void main(){ gl_Position=uMVP*vec4(aPos,1.0); }`;
+const GRID_FS=`
+precision mediump float;
+uniform vec4 uColor;
+void main(){ gl_FragColor=uColor; }`;
+const cloudState={gl:null,on:false,timer:null,count:0,hasFrame:false,
+  gridVisible:false,yaw:0,pitch:0.18,dist:4.2,drag:null,fpsT:0,fpsN:0};
+function mat4Mul(a,b){
+  const o=new Float32Array(16);
+  for(let c=0;c<4;c++)for(let r=0;r<4;r++){
+    o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];
+  }
+  return o;
+}
+function mat4Perspective(fovy,aspect,near,far){
+  const f=1/Math.tan(fovy/2), nf=1/(near-far), o=new Float32Array(16);
+  o[0]=f/aspect; o[5]=f; o[10]=(far+near)*nf; o[11]=-1; o[14]=2*far*near*nf;
+  return o;
+}
+function mat4LookAt(eye,center,up){
+  let zx=eye[0]-center[0], zy=eye[1]-center[1], zz=eye[2]-center[2];
+  let zl=Math.hypot(zx,zy,zz)||1; zx/=zl; zy/=zl; zz/=zl;
+  let xx=up[1]*zz-up[2]*zy, xy=up[2]*zx-up[0]*zz, xz=up[0]*zy-up[1]*zx;
+  let xl=Math.hypot(xx,xy,xz)||1; xx/=xl; xy/=xl; xz/=xl;
+  const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+  const o=new Float32Array(16);
+  o[0]=xx; o[1]=yx; o[2]=zx;
+  o[4]=xy; o[5]=yy; o[6]=zy;
+  o[8]=xz; o[9]=yz; o[10]=zz;
+  o[12]=-(xx*eye[0]+xy*eye[1]+xz*eye[2]);
+  o[13]=-(yx*eye[0]+yy*eye[1]+yz*eye[2]);
+  o[14]=-(zx*eye[0]+zy*eye[1]+zz*eye[2]);
+  o[15]=1;
+  return o;
+}
+function cloudShader(gl,vs,fs){
+  const p=gl.createProgram();
+  for(const pair of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+    const s=gl.createShader(pair[0]);
+    gl.shaderSource(s,pair[1]); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p,s);
+  }
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+function buildGrid(gl){
+  const g=[], a=[], half=3, step=0.5;
+  for(let v=-half;v<=half+1e-6;v+=step){
+    g.push(-half,0,v, half,0,v);
+    g.push(v,0,-half, v,0,half);
+  }
+  a.push(0,0,-half, 0,0,half, -half,0,0, half,0,0);
+  cloudState.gridCount=g.length/3; cloudState.axisCount=a.length/3;
+  gl.bindBuffer(gl.ARRAY_BUFFER,cloudState.gridBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(g),gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,cloudState.axisBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);
+}
+function initCloudGL(){
+  if(cloudState.gl) return true;
+  const cv=document.getElementById('cloud');
+  const gl=cv.getContext('webgl',{antialias:true,alpha:false});
+  if(!gl){ cloudStatus('浏览器不支持 WebGL'); cloudMsg('浏览器不支持 WebGL，无法显示实时 3D。'); return false; }
+  try{
+    const pp=cloudShader(gl,POINT_VS,POINT_FS), gp=cloudShader(gl,GRID_VS,GRID_FS);
+    cloudState.gl=gl; cloudState.pointProg=pp; cloudState.gridProg=gp;
+    cloudState.pointLoc={pos:gl.getAttribLocation(pp,'aPos'),
+      h:gl.getAttribLocation(pp,'aH'),
+      mvp:gl.getUniformLocation(pp,'uMVP'),
+      size:gl.getUniformLocation(pp,'uSize')};
+    cloudState.gridLoc={pos:gl.getAttribLocation(gp,'aPos'),
+      mvp:gl.getUniformLocation(gp,'uMVP'),
+      color:gl.getUniformLocation(gp,'uColor')};
+    cloudState.posBuf=gl.createBuffer(); cloudState.hBuf=gl.createBuffer();
+    cloudState.gridBuf=gl.createBuffer(); cloudState.axisBuf=gl.createBuffer();
+    buildGrid(gl);
+    gl.clearColor(0.05,0.06,0.07,1);
+    return true;
+  }catch(e){
+    cloudStatus('WebGL 初始化失败'); cloudMsg('WebGL 初始化失败：'+e.message);
+    return false;
+  }
+}
+function drawCloud(){
+  const st=cloudState, gl=st.gl;
+  if(!gl) return;
+  const cv=document.getElementById('cloud');
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=Math.max(1,Math.round(cv.clientWidth*dpr));
+  const h=Math.max(1,Math.round(cv.clientHeight*dpr));
+  if(cv.width!==w||cv.height!==h){ cv.width=w; cv.height=h; }
+  gl.viewport(0,0,w,h);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  const target=[0,0.9,0];
+  const cp=Math.cos(st.pitch), sp=Math.sin(st.pitch);
+  const eye=[target[0]+st.dist*cp*Math.sin(st.yaw),
+             target[1]+st.dist*sp,
+             target[2]+st.dist*cp*Math.cos(st.yaw)];
+  const mvp=mat4Mul(mat4Perspective(Math.PI/4,w/h,0.05,40),
+                    mat4LookAt(eye,target,[0,1,0]));
+  if(st.gridVisible){
+    gl.useProgram(st.gridProg);
+    gl.uniformMatrix4fv(st.gridLoc.mvp,false,mvp);
+    gl.bindBuffer(gl.ARRAY_BUFFER,st.gridBuf);
+    gl.enableVertexAttribArray(st.gridLoc.pos);
+    gl.vertexAttribPointer(st.gridLoc.pos,3,gl.FLOAT,false,0,0);
+    gl.uniform4f(st.gridLoc.color,0.34,0.38,0.42,1.0);
+    gl.drawArrays(gl.LINES,0,st.gridCount);
+    gl.bindBuffer(gl.ARRAY_BUFFER,st.axisBuf);
+    gl.vertexAttribPointer(st.gridLoc.pos,3,gl.FLOAT,false,0,0);
+    gl.uniform4f(st.gridLoc.color,0.55,0.62,0.68,1.0);
+    gl.drawArrays(gl.LINES,0,st.axisCount);
+  }
+  if(st.count){
+    gl.useProgram(st.pointProg);
+    gl.uniformMatrix4fv(st.pointLoc.mvp,false,mvp);
+    gl.uniform1f(st.pointLoc.size,Math.max(2.0,2.2*dpr));
+    gl.bindBuffer(gl.ARRAY_BUFFER,st.posBuf);
+    gl.enableVertexAttribArray(st.pointLoc.pos);
+    gl.vertexAttribPointer(st.pointLoc.pos,3,gl.FLOAT,false,0,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,st.hBuf);
+    gl.enableVertexAttribArray(st.pointLoc.h);
+    gl.vertexAttribPointer(st.pointLoc.h,1,gl.FLOAT,false,0,0);
+    gl.drawArrays(gl.POINTS,0,st.count);
+  }
+}
+function uploadCloud(j){
+  const bin=atob(j.points||'');
+  const bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  if(bytes.byteLength<12) return false;
+  const pos=new Float32Array(bytes.buffer,0,Math.floor(bytes.byteLength/4));
+  const n=Math.floor(pos.length/3);
+  if(!n) return false;
+  const hs=new Float32Array(n);
+  for(let i=0;i<n;i++) hs[i]=Math.min(1,Math.max(0,pos[i*3+1]/1.8));
+  const gl=cloudState.gl;
+  gl.bindBuffer(gl.ARRAY_BUFFER,cloudState.posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,pos,gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,cloudState.hBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,hs,gl.DYNAMIC_DRAW);
+  cloudState.count=n;
+  cloudState.gridVisible=(j.frame==='ground');
+  return true;
+}
+function cloudStatus(text){ document.getElementById('cloud_status').textContent=text; }
+function cloudMsg(text){
+  const el=document.getElementById('cloud_msg');
+  if(text){ el.textContent=text; el.style.display='flex'; }
+  else{ el.style.display='none'; }
+}
+async function fetchCloudOnce(){
+  if(!initCloudGL()) return false;
+  let j;
+  try{
+    const r=await fetch('/api/cloud/live?max=6000',{cache:'no-store'});
+    j=await r.json();
+  }catch(e){ cloudStatus('请求失败，请检查健康站服务'); return false; }
+  if(!j.ok){ cloudStatus(j.error||'点云不可用'); cloudMsg(j.error||'点云不可用'); return false; }
+  if(!uploadCloud(j)){ cloudStatus('当前帧没有点'); return false; }
+  cloudMsg(null);
+  const now=performance.now();
+  if(!cloudState.fpsT){ cloudState.fpsT=now; cloudState.fpsN=0; }
+  cloudState.fpsN++;
+  let fps='';
+  if(now-cloudState.fpsT>1000){
+    fps=' · '+(cloudState.fpsN*1000/(now-cloudState.fpsT)).toFixed(1)+' fps';
+    cloudState.fpsT=now; cloudState.fpsN=0;
+  }
+  cloudStatus('点云 '+j.count+' 点 · '+(j.frame==='ground'?'地面坐标系':'相机坐标系')+fps);
+  const warn=document.getElementById('cloud_warn');
+  if(j.moving){
+    warn.style.display='block';
+    warn.textContent='头部跟随或底盘跟随已开启：地面参考可能漂移，步态指标请以静止采集为准。';
+  }else if(j.frame!=='ground'){
+    warn.style.display='block';
+    warn.textContent='本帧未拟合出地面，当前为相机坐标系预览；地面网格已隐藏。';
+  }else{ warn.style.display='none'; warn.textContent=''; }
+  cloudState.hasFrame=true;
+  drawCloud();
+  return true;
+}
+function cloudLoop(){
+  if(!cloudState.on) return;
+  if(!pageVisible){ cloudState.timer=setTimeout(cloudLoop,500); return; }
+  fetchCloudOnce().finally(()=>{
+    if(cloudState.on) cloudState.timer=setTimeout(cloudLoop,200);
+  });
+}
+function toggleCloud(){
+  const b=document.getElementById('btn_cloud');
+  if(cloudState.on){
+    cloudState.on=false;
+    clearTimeout(cloudState.timer); cloudState.timer=null;
+    b.textContent='实时 3D：关'; b.classList.remove('on');
+    cloudStatus('已关闭');
+    cloudState.count=0; cloudState.hasFrame=false; cloudState.gridVisible=false;
+    if(cloudState.gl) drawCloud();
+    cloudMsg('已关闭实时预览。点“实时 3D”重新开启。');
+    return;
+  }
+  if(!initCloudGL()) return;
+  cloudState.on=true;
+  b.textContent='实时 3D：开'; b.classList.add('on');
+  cloudStatus('连接中…'); cloudMsg('正在获取深度帧…');
+  cloudLoop();
+}
+async function refreshCloud(){
+  if(!initCloudGL()) return;
+  cloudStatus('刷新中…');
+  const ok=await fetchCloudOnce();
+  if(!ok && !cloudState.hasFrame) cloudMsg('未取到点云。');
+}
+(function bindCloudControls(){
+  const cv=document.getElementById('cloud');
+  cv.addEventListener('pointerdown',e=>{
+    cloudState.drag={x:e.clientX,y:e.clientY};
+    try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+  });
+  cv.addEventListener('pointermove',e=>{
+    if(!cloudState.drag) return;
+    const dx=e.clientX-cloudState.drag.x, dy=e.clientY-cloudState.drag.y;
+    cloudState.drag={x:e.clientX,y:e.clientY};
+    cloudState.yaw-=dx*0.008;
+    cloudState.pitch=Math.max(-0.55,Math.min(1.2,cloudState.pitch+dy*0.006));
+    drawCloud();
+  });
+  const endDrag=()=>{ cloudState.drag=null; };
+  cv.addEventListener('pointerup',endDrag);
+  cv.addEventListener('pointercancel',endDrag);
+  cv.addEventListener('wheel',e=>{
+    e.preventDefault();
+    cloudState.dist=Math.max(1.5,Math.min(9,cloudState.dist*(1+Math.sign(e.deltaY)*0.08)));
+    drawCloud();
+  },{passive:false});
+  cv.addEventListener('dblclick',()=>{
+    cloudState.yaw=0; cloudState.pitch=0.18; cloudState.dist=4.2; drawCloud();
+  });
+})();
+
 let pollTimer=null;
 let captureActive=false;
 let pageVisible=!document.hidden;
@@ -311,6 +612,7 @@ document.addEventListener('visibilitychange',()=>{
     // Hidden tab: stop the MJPEG stream (frees camera bandwidth) and halt polls.
     live.dataset.ready='0'; live.removeAttribute('src');
     clearTimeout(pollTimer);
+    if(cloudState.on){ clearTimeout(cloudState.timer); cloudState.timer=null; }
   }
 });
 function schedulePoll(delay){

@@ -16,7 +16,7 @@ import numpy as np
 import requests
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from . import capture, motion, pose, state, store, views
+from . import capture, livecloud, motion, pose, state, store, views
 from .state import (DB_PATH, DEFAULT_SOURCE, HEALTH_DIR, ROBOT_API,
                     TARGET_DISTANCE)
 
@@ -194,6 +194,18 @@ def api_session(sid):
 def status():
     with state.LOCK:
         return jsonify(dict(state.STATE))
+
+
+@app.get("/api/cloud/live")
+def api_cloud_live():
+    """Downsampled current-frame cloud for the browser 3D preview.
+
+    Display only: throttled to ~5 fps, capped at ``max`` points and never
+    persisted. The capture pipeline's validated 3D metrics stay separate.
+    """
+    max_points = min(max(request.args.get("max", default=6000, type=int),
+                         500), 20000)
+    return jsonify(livecloud.snapshot(max_points=max_points))
 
 
 @app.get("/files/<name>")
