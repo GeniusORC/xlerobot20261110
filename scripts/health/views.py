@@ -54,6 +54,10 @@ h3{margin:14px 0 6px;font-size:15px;color:#ddd}
 canvas#trend{width:100%;height:260px;background:#141416;border-radius:8px;margin-top:10px}
 .trendstats{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:#bbb;margin-top:8px}
 .trendstats b{color:#eee}
+.frbox{background:#151517;border:1px solid #2a2d31;border-radius:8px;padding:10px;margin:8px 0;font-size:13px;line-height:1.6}
+.frmeta{color:#bbb;font-size:12px;margin-top:4px}
+.frnoclaim{color:#f2c069;font-size:12px;margin-top:4px}
+.files a{color:#89c7b2}
 </style></head><body>
 <h1>固定健康站 <small>· 机器人停稳 + D455 彩色/深度 + MediaPipe</small></h1>
 <div class="grid">
@@ -89,11 +93,28 @@ canvas#trend{width:100%;height:260px;background:#141416;border-radius:8px;margin
       <tr><td>步长（米，深度估算）</td><td id="m_step_m">-</td></tr>
       <tr><td>步长（归一化）</td><td id="m_step">-</td></tr>
       <tr><td>重心摆动（归一化）</td><td id="m_sway">-</td></tr>
+      <tr><td colspan="2"><small>3D 点云步态（地面坐标系）</small></td></tr>
+      <tr><td>3D 步速</td><td id="m_speed3d">-</td></tr>
+      <tr><td>3D 步长 / 步幅</td><td id="m_step3d">-</td></tr>
+      <tr><td>3D 支撑宽度</td><td id="m_width3d">-</td></tr>
+      <tr><td>3D 抬脚高度</td><td id="m_clear3d">-</td></tr>
+      <tr><td>3D 双支撑占比</td><td id="m_ds3d">-</td></tr>
+      <tr><td>3D 左右重心摆动</td><td id="m_sway3d">-</td></tr>
+      <tr><td>3D 躯干前倾</td><td id="m_lean3d">-</td></tr>
+      <tr><td>3D 左右步长对称</td><td id="m_sym3d">-</td></tr>
+      <tr><td>3D 点云覆盖</td><td id="m_cov3d">-</td></tr>
     </table>
     <h3>健康报告</h3>
     <div id="risk">风险等级：-</div>
     <div style="margin:6px 0"><span id="quality" class="qbadge" style="display:none"></span></div>
     <div id="quality_reasons" class="qreasons"></div>
+    <div id="fallrisk" class="frbox" style="display:none">
+      <div><b>跌倒风险筛查</b> <span id="fr_badge" class="qbadge" style="display:none"></span>
+        <span id="fr_index" class="frmeta"></span></div>
+      <div id="fr_reasons" class="frmeta"></div>
+      <div id="fr_note" class="frmeta"></div>
+      <div id="fr_disclaimer" class="frnoclaim">趋势参考，非医学诊断</div>
+    </div>
     <div id="report">还没有报告。</div>
     <h3>健康建议</h3>
     <ul id="tips"><li>采集后自动生成。</li></ul>
@@ -107,7 +128,7 @@ canvas#trend{width:100%;height:260px;background:#141416;border-radius:8px;margin
 </div>
 <div class="card" style="margin-top:16px">
   <h3 style="margin-top:0">历史记录（已保存到 SQLite）</h3>
-  <table class="hist"><thead><tr><td>时间</td><td>数据质量</td><td>风险</td><td>步数</td><td>步频</td><td>对称性</td><td></td></tr></thead><tbody id="history"></tbody></table>
+  <table class="hist"><thead><tr><td>时间</td><td>数据质量</td><td>风险</td><td>步数</td><td>步频</td><td>对称性</td><td>3D筛查</td><td></td></tr></thead><tbody id="history"></tbody></table>
 </div>
 <div class="card trendcard">
   <div class="trendhead">
@@ -163,7 +184,29 @@ async function toggleFollow(){
   poll();
 }
 function set(id,v){ document.getElementById(id).textContent=v; }
-const QCLASS={good:'qgood',fair:'qfair',poor:'qpoor'};
+const QCLASS={good:'qgood',fair:'qfair',poor:'qpoor',insufficient:'qfair'};
+function fmtNum(v, unit, digits){
+  if(v===null || v===undefined || !isFinite(Number(v))) return '—';
+  const n=Number(v);
+  return (digits===undefined ? n : n.toFixed(digits))+(unit||'');
+}
+function renderFallRisk(fr){
+  const box=document.getElementById('fallrisk');
+  const badge=document.getElementById('fr_badge');
+  if(!fr){ box.style.display='none'; return; }
+  box.style.display='block';
+  badge.style.display='inline-block';
+  badge.className='qbadge '+(QCLASS[fr.level]||'qfair');
+  const hasIndex=(fr.index!==null && fr.index!==undefined);
+  badge.textContent='3D：'+(fr.label||'数据不足')+(hasIndex?(' '+fr.index+'/100'):'');
+  document.getElementById('fr_index').textContent=hasIndex
+    ? ('置信度 '+Math.round((Number(fr.confidence)||0)*100)+'%')
+    : '本次以 2D 结果为准';
+  document.getElementById('fr_reasons').textContent=(fr.reasons||[]).join('；');
+  document.getElementById('fr_note').textContent=fr.note||'';
+  document.getElementById('fr_disclaimer').textContent=
+    fr.disclaimer||'跌倒风险筛查（趋势参考，非医学诊断）';
+}
 function renderQuality(q){
   const badge=document.getElementById('quality');
   const reasons=document.getElementById('quality_reasons');
@@ -177,20 +220,33 @@ function renderQuality(q){
 let lastSession=null;
 function renderLatest(l){
   if(!l || !l.metrics) return;
-  const m=l.metrics;
+  const m=l.metrics, m3=m.metrics_3d||{};
   set('m_status','完成 '+l.ts);
   set('m_steps',m.step_count);
   set('m_cadence',m.cadence_spm);
-  set('m_knee',m.knee_left_mean_deg+' / '+m.knee_right_mean_deg+' °');
-  set('m_krange',m.knee_left_range_deg+' / '+m.knee_right_range_deg+' °');
-  set('m_trunk',m.trunk_mean_deg+' / '+m.trunk_std_deg+' °');
-  set('m_sym',m.knee_symmetry_pct+' %');
+  set('m_knee',fmtNum(m.knee_left_mean_deg,'',0)+' / '+fmtNum(m.knee_right_mean_deg,'',0)+' °');
+  set('m_krange',fmtNum(m.knee_left_range_deg,'',0)+' / '+fmtNum(m.knee_right_range_deg,'',0)+' °');
+  set('m_trunk',fmtNum(m.trunk_mean_deg,'',1)+' / '+fmtNum(m.trunk_std_deg,'',1)+' °');
+  set('m_sym',fmtNum(m.knee_symmetry_pct,' %',1));
   set('m_dist', (m.distance_m!==null && m.distance_m!==undefined) ? m.distance_m+' m' : '无深度');
   set('m_step_m', (m.step_length_m!==null && m.step_length_m!==undefined) ? m.step_length_m+' m' : '无深度');
-  set('m_step',m.step_length_norm);
-  set('m_sway',m.sway_norm);
-  if(l.risk) document.getElementById('risk').textContent='风险等级：'+l.risk;
+  set('m_step',fmtNum(m.step_length_norm));
+  set('m_sway',fmtNum(m.sway_norm));
+  set('m_speed3d',fmtNum(m3.gait_speed_mps,' m/s',2));
+  set('m_step3d',fmtNum(m3.step_length_3d_m,' m',2)+' / '+fmtNum(m3.stride_length_3d_m,' m',2));
+  set('m_width3d',fmtNum(m3.stride_width_m,' m',2));
+  set('m_clear3d',fmtNum(m3.foot_clearance_max_m,' m',2));
+  set('m_ds3d',fmtNum(m3.double_support_pct,' %',0));
+  set('m_sway3d',fmtNum(m3.com_sway_ml_m,' m',3));
+  set('m_lean3d',fmtNum(m3.trunk_lean_3d_deg,' °',0));
+  set('m_sym3d',fmtNum(m3.step_symmetry_pct,' %',0));
+  if(m3 && m3.cloud_coverage!==undefined){
+    set('m_cov3d',Math.round(Number(m3.cloud_coverage||0)*100)+'%'
+      +(m3.fallback_2d?'（2D 回退）':''));
+  }else{ set('m_cov3d','—'); }
+  if(l.risk) document.getElementById('risk').textContent='2D 风险等级：'+l.risk;
   renderQuality(l.quality);
+  renderFallRisk(l.fall_risk||m.fall_risk);
   if(l.report) document.getElementById('report').textContent=l.report;
   if(l.tips){
     const ul=document.getElementById('tips'); ul.innerHTML='';
@@ -198,7 +254,12 @@ function renderLatest(l){
   }
   if(l.pose){ const p=document.getElementById('pose'); p.src='/files/'+l.pose+'?t='+Date.now(); p.style.display='block'; }
   if(l.gait){ const g=document.getElementById('gait'); g.src='/files/'+l.gait+'?t='+Date.now(); g.style.display='block'; }
-  document.getElementById('results').innerHTML='<small>session: '+l.session_id+'<br>pose: '+l.pose+'<br>gait: '+l.gait+'<br>json: '+l.json+'</small>';
+  const links=[['2D 姿态',l.pose],['步态曲线',l.gait],['3D 参考点云',l.cloud],
+               ['3D 骨架图',l.pose3d],['JSON',l.json]]
+    .filter(x=>x[1])
+    .map(x=>'<a href="/files/'+encodeURIComponent(x[1])+'" target="_blank">'+x[0]+'</a>')
+    .join(' · ');
+  document.getElementById('results').innerHTML='<small class="files">session: '+l.session_id+'<br>'+links+'</small>';
   if(l.session_id!==lastSession){ lastSession=l.session_id; loadHistory(); }
 }
 async function loadHistory(){
@@ -214,8 +275,14 @@ async function loadHistory(){
       pill.textContent=q.label||'-';
       pill.title=(q.reasons||[]).join('；');
       qcell.appendChild(pill);
-      const cells=[s.ts,null,s.risk,s.metrics.step_count,s.metrics.cadence_spm,s.metrics.knee_symmetry_pct+'%'];
-      tr.innerHTML='<td>'+s.ts+'</td><td></td><td>'+s.risk+'</td><td>'+s.metrics.step_count+'</td><td>'+s.metrics.cadence_spm+'</td><td>'+s.metrics.knee_symmetry_pct+'%</td>';
+      const m=s.metrics||{};
+      const fr=s.fall_risk||m.fall_risk||{};
+      const frText=(fr.index!==null && fr.index!==undefined)
+        ? (fr.index+'/100') : (fr.label||'—');
+      tr.innerHTML='<td>'+s.ts+'</td><td></td><td>'+s.risk+'</td><td>'
+        +fmtNum(m.step_count,'',0)+'</td><td>'+fmtNum(m.cadence_spm,'',0)
+        +'</td><td>'+fmtNum(m.knee_symmetry_pct,'%',0)+'</td><td>'
+        +frText+'</td>';
       tr.children[1].appendChild(pill);
       const view=document.createElement('td');
       const btn=document.createElement('button'); btn.textContent='查看';
@@ -301,12 +368,16 @@ async function loadTrend(){
   const mean=a=>a.length? (a.reduce((s,v)=>s+Number(v||0),0)/a.length):null;
   const cad=rows.map(x=>x.cadence_spm).filter(v=>isFinite(v));
   const sym=rows.map(x=>x.symmetry_pct).filter(v=>isFinite(v));
-  const mc=mean(cad), ms=mean(sym);
+  const spd=rows.map(x=>Number(x.gait_speed_mps)).filter(v=>isFinite(v));
+  const fr=rows.map(x=>Number(x.fall_risk_index)).filter(v=>isFinite(v));
+  const mc=mean(cad), ms=mean(sym), mv=mean(vals), mspd=mean(spd), mfr=mean(fr);
   document.getElementById('trend_stats').innerHTML =
     '<span>采集次数 <b>'+rows.length+'</b></span>'+
-    '<span>平均步长 <b>'+(mean(vals)!=null?mean(vals).toFixed(2)+' m':'—')+'</b></span>'+
+    '<span>平均步长 <b>'+(mv!=null?mv.toFixed(2)+' m':'—')+'</b></span>'+
     '<span>平均步频 <b>'+(mc!=null?mc.toFixed(0)+' 步/分':'—')+'</b></span>'+
-    '<span>平均膝对称偏差 <b>'+(ms!=null?ms.toFixed(1)+' %':'—')+'</b></span>';
+    '<span>平均膝对称偏差 <b>'+(ms!=null?ms.toFixed(1)+' %':'—')+'</b></span>'+
+    '<span>平均 3D 步速 <b>'+(mspd!=null?mspd.toFixed(2)+' m/s':'—')+'</b></span>'+
+    '<span>平均 3D 筛查 <b>'+(mfr!=null?mfr.toFixed(0)+'/100':'—')+'</b></span>';
 }
 document.getElementById('trend_days').addEventListener('change',loadTrend);
 poll(); loadHistory(); loadTrend();
@@ -332,14 +403,16 @@ canvas{width:min(100%,900px);height:320px;background:#202326;margin-top:16px}
 .qpoor{background:#42161a;color:#ff8b93;border:1px solid #7c2730}
 .stats{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;color:#bbb;margin-top:10px}
 .stats b{color:#eee}
+.claim{font-size:12px;color:#f2c069;margin-top:8px}
 </style></head><body><header><h1>步态记录</h1>
 <a class="exportbtn" href="/api/export.csv" download>导出 CSV</a>
 <a href="/">返回健康站</a></header>
 <div class="bar"><label>显示天数
 <select id="days"><option>7</option><option selected>30</option><option>90</option><option>365</option></select></label>
 <span id="stats" class="stats"></span></div>
+<div class="claim">跌倒风险筛查为内部基线趋势参考，不是医学诊断。</div>
 <canvas id="trend" width="900" height="320"></canvas>
-<table><thead><tr><th>时间</th><th>数据质量</th><th>步长</th><th>步频(步/分)</th><th>膝对称偏差(%)</th><th>风险</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th>时间</th><th>数据质量</th><th>步长</th><th>步频(步/分)</th><th>膝对称偏差(%)</th><th>风险</th><th>3D筛查</th></tr></thead><tbody id="rows"></tbody></table>
 <script>
 const QCLASS={good:'qgood',fair:'qfair',poor:'qpoor'};
 const fmt=(v,unit)=>{const n=Number(v);return isFinite(n)?n+(unit||''):'—';};
@@ -360,11 +433,16 @@ async function load(){
  const mean=a=>a.length?(a.reduce((s,v)=>s+Number(v||0),0)/a.length):null;
  const cad=rows.map(x=>x.cadence_spm).filter(v=>isFinite(Number(v)));
  const mc=mean(cad), ms=mean(rows.map(x=>x.symmetry_pct).filter(v=>isFinite(Number(v))));
+ const spd=rows.map(x=>Number(x.gait_speed_mps)).filter(v=>isFinite(v));
+ const fr=rows.map(x=>Number(x.fall_risk_index)).filter(v=>isFinite(v));
+ const mspd=mean(spd), mfr=mean(fr), mv=mean(vals);
  document.getElementById('stats').innerHTML =
    '<span>采集 <b>'+rows.length+'</b> 次</span>'+
-   '<span>平均步长 <b>'+(mean(vals)!=null?mean(vals).toFixed(2)+' m':'—')+'</b></span>'+
+   '<span>平均步长 <b>'+(mv!=null?mv.toFixed(2)+' m':'—')+'</b></span>'+
    '<span>平均步频 <b>'+(mc!=null?mc.toFixed(0):'—')+'</b></span>'+
-   '<span>平均对称偏差 <b>'+(ms!=null?ms.toFixed(1)+' %':'—')+'</b></span>';
+   '<span>平均对称偏差 <b>'+(ms!=null?ms.toFixed(1)+' %':'—')+'</b></span>'+
+   '<span>平均 3D 步速 <b>'+(mspd!=null?mspd.toFixed(2)+' m/s':'—')+'</b></span>'+
+   '<span>平均 3D 筛查 <b>'+(mfr!=null?mfr.toFixed(0)+'/100':'—')+'</b></span>';
  const body=document.getElementById('rows'); body.replaceChildren();
  for(const item of rows.slice().reverse()){
    const tr=document.createElement('tr');
@@ -379,6 +457,9 @@ async function load(){
    td(fmt(item.cadence_spm));
    td(fmt(item.symmetry_pct));
    td(item.risk||'—');
+   const frIndex=(item.fall_risk_index!==null && item.fall_risk_index!==undefined)
+     ? item.fall_risk_index+'/100' : (item.fall_risk_level||'—');
+   td(frIndex);
    body.appendChild(tr);
  }
 }

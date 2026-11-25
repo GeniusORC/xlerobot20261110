@@ -525,6 +525,19 @@ def analyze_3d(series, duration=None, fps=None, contact_height=0.04,
                      dtype=float)
     leans = leans[np.isfinite(leans)]
 
+    # Optional per-frame 3D joint angles (capture keeps them for the UI). Only
+    # averaged when a frame supplied the field, so slim/synthetic series still
+    # work without it.
+    angle_means = {}
+    for key in ("knee_3d_l", "knee_3d_r", "hip_3d_l", "hip_3d_r"):
+        vals = []
+        for s in series:
+            a = (s.get("angles") or {}).get(key)
+            if isinstance(a, (int, float)) and np.isfinite(a):
+                vals.append(float(a))
+        if vals:
+            angle_means[key] = round(float(np.mean(vals)), 1)
+
     sufficient = bool(len(contacts) >= 4 and int(valid_com.sum()) >= 10
                       and span > 0.5)
     out = {
@@ -566,6 +579,7 @@ def analyze_3d(series, duration=None, fps=None, contact_height=0.04,
                                   if leans.size else None),
     }
     out.update(com_metrics)
+    out.update(angle_means)
     return out
 
 
@@ -651,6 +665,12 @@ def fall_risk_index(metrics_3d):
             None, "insufficient", "数据不足", 0.0, {},
             ["没有可用的 3D 步态数据。"], True)
     coverage = float(metrics_3d.get("coverage", 0) or 0)
+    cloud_coverage = metrics_3d.get("cloud_coverage")
+    if isinstance(cloud_coverage, (int, float)) and np.isfinite(cloud_coverage):
+        # The capture layer knows what fraction of the whole 2D capture also
+        # produced a usable body cloud; never let a short all-valid 3D subset
+        # look better than the session really was.
+        coverage = min(coverage, float(cloud_coverage))
     if not metrics_3d.get("sufficient", False):
         return _fall_risk_result(
             None, "insufficient", "数据不足", coverage, {},
@@ -705,6 +725,108 @@ def fall_risk_index(metrics_3d):
         reasons = ["各项 3D 步态指标总体处于内部良好区间。"]
     return _fall_risk_result(index, level, label, confidence, contributions,
                              reasons, False, raw)
+
+
+def _cloud_to_ground_xyz(points, frame):
+    """Vectorised camera-frame cloud -> (right, up, fwd) ground frame."""
+    p = np.asarray(points, dtype=np.float64)
+    if p.ndim != 2 or p.shape[0] == 0 or p.shape[1] < 3:
+        return np.zeros((0, 3), np.float64)
+    return np.stack([p @ np.asarray(frame["right"], float),
+                     p @ np.asarray(frame["up"], float) + float(frame["d"]),
+                     p @ np.asarray(frame["fwd"], float)], axis=1)
+
+
+def plot_pose_3d(bundle, path, cloud=None, max_cloud_points=6000):
+    """Render one ground-frame 3D pose (+ optional cloud) to a headless PNG.
+
+    ``bundle`` is a :func:`frame_pose` result (or the slim capture bundle).
+    ``cloud`` is an optional camera-frame XYZ cloud from the same session; it is
+    transformed into the bundle's ground frame before plotting. The image is a
+    visual sanity check only, not a measurement or diagnosis. Returns ``path``
+    on success and ``None`` when there is nothing to draw.
+    """
+    if not bundle or not bundle.get("joints_ground"):
+        return None
+    import os
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    frame = bundle.get("frame")
+    joints = bundle.get("joints_ground") or {}
+    pts = np.array([p for p in joints.values()
+                    if p is not None and np.all(np.isfinite(p))], dtype=float)
+    if pts.shape[0] == 0:
+        return None
+
+    fig = plt.figure(figsize=(7.2, 6.2))
+    ax = fig.add_subplot(111, projection="3d")
+    ax.set_xlabel("right (m)")
+    ax.set_ylabel("forward (m)")
+    ax.set_zlabel("up (m)")
+    ax.set_title("3D ground-frame pose - screening only, not a diagnosis",
+                 fontsize=9)
+
+    drawn = [pts]
+    if cloud is not None and frame is not None:
+        c = _cloud_to_ground_xyz(cloud, frame)
+        if c.shape[0] > max_cloud_points:
+            step = int(np.ceil(c.shape[0] / max_cloud_points))
+            c = c[::step]
+        if c.shape[0]:
+            ax.scatter(c[:, 0], c[:, 1], c[:, 2], s=2, c="#7aa2c8",
+                       alpha=0.35, depthshade=False)
+            drawn.append(c)
+
+    # Ground plane patch just below the observed motion.
+    allp = np.vstack(drawn)
+    x0, x1 = float(allp[:, 0].min()) - 0.3, float(allp[:, 0].max()) + 0.3
+    y0, y1 = float(allp[:, 1].min()) - 0.3, float(allp[:, 1].max()) + 0.3
+    z0 = float(min(0.0, allp[:, 2].min() - 0.02))
+    gx, gy = np.meshgrid(np.array([x0, x1]), np.array([y0, y1]))
+    ax.plot_surface(gx, gy, np.full_like(gx, z0), alpha=0.12,
+                    color="#888888", linewidth=0)
+
+    idx_to_name = {v: k for k, v in JOINT_IDX.items()}
+    for a, b in CONNECTIONS:
+        na, nb = idx_to_name.get(a), idx_to_name.get(b)
+        pa, pb = joints.get(na), joints.get(nb)
+        if pa is None or pb is None:
+            continue
+        pa = np.asarray(pa, float)
+        pb = np.asarray(pb, float)
+        if np.all(np.isfinite(pa)) and np.all(np.isfinite(pb)):
+            ax.plot([pa[0], pb[0]], [pa[1], pb[1]], [pa[2], pb[2]],
+                    color="#2fd17c", linewidth=2.2)
+    ax.scatter(pts[:, 0], pts[:, 1], pts[:, 2], s=22, c="#2fd17c",
+               depthshade=False)
+    com = bundle.get("com_ground")
+    if com is not None and np.all(np.isfinite(com)):
+        com = np.asarray(com, float)
+        ax.scatter([com[0]], [com[1]], [com[2]], s=70, marker="x",
+                   c="#ffcf5a", linewidths=2.2)
+        ax.text(com[0], com[1], com[2], "CoM", color="#ffcf5a", fontsize=8)
+
+    # Keep the aspect ratio metric so the pose does not look distorted.
+    spans = np.ptp(allp, axis=0)
+    radius = max(float(spans.max()) * 0.55, 0.4)
+    centre = np.median(allp, axis=0)
+    ax.set_xlim(centre[0] - radius, centre[0] + radius)
+    ax.set_ylim(centre[1] - radius, centre[1] + radius)
+    ax.set_zlim(max(0.0, centre[2] - radius), centre[2] + radius)
+    ax.view_init(elev=18, azim=-60)
+    try:
+        ax.set_box_aspect((1, 1, 1))
+    except Exception:
+        pass
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fig.savefig(path, dpi=110, bbox_inches="tight")
+    plt.close(fig)
+    return path
 
 
 def format_fall_risk(result):

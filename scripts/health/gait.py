@@ -88,6 +88,14 @@ def extract(lms, w, h):
         "px_rs": p["RS"],
         "px_lh": p["LH"],
         "px_rh": p["RH"],
+        # Extra joints keep the dense-3D skeleton complete (knees/arms) without
+        # changing the 2D metrics, which only read the keys above.
+        "px_lk": p["LK"],
+        "px_rk": p["RK"],
+        "px_le": p["LE"],
+        "px_re": p["RE"],
+        "px_lw": p["LW"],
+        "px_rw": p["RW"],
         "px_nose": point(lms, 0, w, h, min_vis=0.3),
     }
 

@@ -93,6 +93,9 @@ def load_latest_result():
         "session_id": sid,
         "ts": ts,
         "metrics": metrics,
+        "metrics_3d": metrics.get("metrics_3d"),
+        "fall_risk": metrics.get("fall_risk"),
+        "fallback_2d": metrics.get("fallback_2d"),
         "quality": session_quality(metrics),
         "report": report,
         "tips": tips,
@@ -100,6 +103,8 @@ def load_latest_result():
         "pose": pose,
         "gait": gait,
         "json": os.path.basename(json_path),
+        "cloud": metrics.get("cloud_path"),
+        "pose3d": metrics.get("pose3d_path"),
     }
 
 
@@ -137,6 +142,27 @@ def init_db():
                 db.execute(f"ALTER TABLE sessions ADD COLUMN {name} {typ}")
         db.commit()
 
+
+
+def _fall_risk_text(metrics):
+    """Non-clinical 3D fall-risk paragraph, or ``""`` for old 2D sessions."""
+    if not metrics:
+        return ""
+    result = metrics.get("fall_risk")
+    metrics_3d = metrics.get("metrics_3d")
+    if result is None and metrics_3d:
+        try:
+            from . import threed
+            result = threed.fall_risk_index(metrics_3d)
+        except Exception:
+            result = None
+    if result is None:
+        return ""
+    try:
+        from . import threed
+        return threed.format_fall_risk(result)
+    except Exception:
+        return ""
 
 
 def make_report(m):
@@ -220,15 +246,25 @@ def make_report(m):
         report += f"站位距离约 {dist:.1f} 米。\n"
     if step_m is not None:
         report += f"估算步长约 {step_m:.2f} 米（D455 深度换算，供趋势参考）。\n"
-    report += (
-        f"观察结果：{summary}\n"
-        "说明：这是基于 RGB 2D 姿态 + 深度估算的筛查结果，不是医学诊断。"
-    )
+    if m.get("metrics_3d"):
+        report += (
+            f"观察结果：{summary}\n"
+            "说明：这是基于 RGB 2D 姿态 + D455 深度点云（ground-relative 3D）"
+            "的筛查结果，不是医学诊断。"
+        )
+    else:
+        report += (
+            f"观察结果：{summary}\n"
+            "说明：这是基于 RGB 2D 姿态 + 深度估算的筛查结果，不是医学诊断。"
+        )
     if depth_used and dist is not None and not (1.2 <= dist <= 4.5):
         report += (
             f"\n注意：本次站位距离 {dist:.1f} 米，超出建议的 2–3 米，"
             "步长与角度可能偏差，建议调整位置后复测。"
         )
+    fall_text = _fall_risk_text(m)
+    if fall_text:
+        report += "\n\n" + fall_text
     tips = []
     if cad < 60:
         tips.append("每天分次慢走 10–20 分钟，先热身，量力而行。")
@@ -269,10 +305,14 @@ def save_session(ts, metrics, report, tips, risk, pose, gait, json_name):
 def row_to_latest(row):
     d = dict(row)
     metrics = json.loads(d["metrics"])
+    metrics_3d = metrics.get("metrics_3d")
     return {
         "session_id": d["id"],
         "ts": d["ts"],
         "metrics": metrics,
+        "metrics_3d": metrics_3d,
+        "fall_risk": metrics.get("fall_risk"),
+        "fallback_2d": metrics.get("fallback_2d"),
         "quality": session_quality(metrics),
         "report": d["report"],
         "tips": json.loads(d["tips"]),
@@ -280,6 +320,8 @@ def row_to_latest(row):
         "pose": d["pose"],
         "gait": d["gait"],
         "json": d["json"],
+        "cloud": metrics.get("cloud_path"),
+        "pose3d": metrics.get("pose3d_path"),
     }
 
 
@@ -304,6 +346,10 @@ def recent_sessions(limit=200):
             metrics = json.loads(d.get("metrics") or "{}")
         except ValueError:
             metrics = {}
+        m3 = metrics.get("metrics_3d")
+        m3 = m3 if isinstance(m3, dict) else {}
+        fr = metrics.get("fall_risk")
+        fr = fr if isinstance(fr, dict) else {}
         out.append({
             "session_id": d["id"],
             "ts": d["ts"],
@@ -319,6 +365,13 @@ def recent_sessions(limit=200):
             "frame_ratio": metrics.get("frame_ratio"),
             "depth_frames": metrics.get("depth_frames"),
             "quality": session_quality(metrics),
+            # Additive dense-3D fields (None for legacy 2D-only sessions).
+            "gait_speed_mps": m3.get("gait_speed_mps"),
+            "com_sway_ml_m": m3.get("com_sway_ml_m"),
+            "fall_risk_index": fr.get("index"),
+            "fall_risk_level": fr.get("level"),
+            "has_3d": bool(m3 and not m3.get("fallback_2d", True)),
+            "backend": m3.get("backend"),
         })
     return out
 
@@ -327,7 +380,9 @@ def recent_sessions(limit=200):
 # quality fields are flattened.
 CSV_COLUMNS = ["ts", "risk", "quality", "frame_ratio", "depth", "step_count",
                "duration_s", "cadence_spm", "symmetry_pct", "distance_m",
-               "step_length_m", "frames", "depth_frames", "session_id"]
+               "step_length_m", "frames", "depth_frames", "session_id",
+               "gait_speed_mps", "com_sway_ml_m", "fall_risk_index",
+               "fall_risk_level", "has_3d", "backend"]
 
 
 def sessions_csv(limit=200):
@@ -346,6 +401,9 @@ def sessions_csv(limit=200):
             r.get("step_count"), r.get("duration_s"), r.get("cadence_spm"),
             r.get("symmetry_pct"), r.get("distance_m"),
             r.get("step_length_m"), r.get("frames"), r.get("depth_frames"),
-            r.get("session_id"),
+            r.get("session_id"), r.get("gait_speed_mps"),
+            r.get("com_sway_ml_m"), r.get("fall_risk_index"),
+            r.get("fall_risk_level"), int(bool(r.get("has_3d"))),
+            r.get("backend"),
         ])
     return buf.getvalue()

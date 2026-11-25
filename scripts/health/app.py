@@ -155,6 +155,13 @@ def api_history_trend():
             "symmetry_pct": r["symmetry_pct"],
             "distance_m": r["distance_m"],
             "quality": r["quality"],
+            # Additive dense-3D trend fields (None for legacy sessions).
+            "gait_speed_mps": r.get("gait_speed_mps"),
+            "com_sway_ml_m": r.get("com_sway_ml_m"),
+            "fall_risk_index": r.get("fall_risk_index"),
+            "fall_risk_level": r.get("fall_risk_level"),
+            "has_3d": r.get("has_3d"),
+            "backend": r.get("backend"),
         })
     return jsonify({"sessions": values})
 

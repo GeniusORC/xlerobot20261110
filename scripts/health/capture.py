@@ -16,9 +16,71 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-from . import gait, motion, pose, state, store
+from . import gait, motion, pointcloud, pose, state, store, threed
 from .source import Source
 from .state import HEALTH_DIR
+
+# Pixel-key names used by gait.extract -> the canonical skeleton joint names
+# shared with threed.JOINT_IDX.
+_ROW_JOINT_KEYS = {
+    "nose": "px_nose",
+    "ls": "px_ls", "rs": "px_rs",
+    "le": "px_le", "re": "px_re", "lw": "px_lw", "rw": "px_rw",
+    "lh": "px_lh", "rh": "px_rh",
+    "lk": "px_lk", "rk": "px_rk",
+    "la": "px_ankle_l", "ra": "px_ankle_r",
+}
+
+
+def row_landmarks(row):
+    """Pull the pixel landmarks gait.extract stored on one 2D pose row."""
+    out = {}
+    for name, key in _ROW_JOINT_KEYS.items():
+        value = row.get(key)
+        if value is None:
+            continue
+        p = np.asarray(value, dtype=float)
+        if p.shape[0] >= 2 and np.all(np.isfinite(p[:2])):
+            out[name] = (float(p[0]), float(p[1]))
+    return out
+
+
+def pose3d_from_row(row, depth, K, scale=0.001, ground=None,
+                    cloud_xyz=None, width=None, height=None):
+    """Build one slim, ground-relative 3D bundle from a 2D pose row.
+
+    Kept separate from the capture loop so the per-frame 2D -> 3D bridge is
+    testable without a camera. ``cloud_xyz`` optionally refines the lifted
+    joints against the segmented body cloud. Returns ``None`` when the ground
+    or too many core joints are missing; the caller then keeps the 2D result.
+    """
+    if row is None or depth is None or K is None or not ground:
+        return None
+    landmarks = row_landmarks(row)
+    if not landmarks:
+        return None
+    joints = threed.joints_3d(landmarks, depth, K, cloud_xyz=cloud_xyz,
+                              scale=scale, width=width, height=height)
+    bundle = threed.frame_pose(joints, ground)
+    if bundle is None:
+        return None
+    return {
+        "t": round(float(row.get("t", 0.0) or 0.0), 4),
+        # The frame is kept in memory only for the 3D overlay, which has to
+        # transform the saved camera-frame reference cloud into this frame.
+        "frame": bundle["frame"],
+        "joints_ground": bundle["joints_ground"],
+        "com_ground": bundle["com_ground"],
+        "coverage": float(bundle["coverage"]),
+        "angles": dict(bundle["angles"]),
+        "trunk_lean_3d_deg": float(bundle["trunk_lean_3d_deg"]),
+    }
+
+
+def _ground_usable(ground):
+    """Accept a floor fit only when the plane has enough support."""
+    return bool(ground and ground.get("normal") is not None
+                and float(ground.get("inlier_ratio") or 0.0) >= 0.20)
 
 
 def run_capture(source, duration, fps):
@@ -31,6 +93,19 @@ def run_capture(source, duration, fps):
     depth_ok = 0
     series = []
     last_overlay = None
+    # Dense-3D session state: the ground is fitted once from the first stable
+    # frames, then reused; only one reference body cloud and one overlay are
+    # persisted (never the full frame sequence).
+    series3d = []
+    ground = None
+    ground_buffer = []
+    body_centroid = None
+    ref_cloud = None
+    best_pose3d = None
+    best_coverage = -1.0
+    cloud_frames = 0
+    cloud_ok = 0
+    cloud_error = None
     start = time.time()
     period = 1.0 / max(fps, 1.0)
     frame_i = 0
@@ -93,6 +168,78 @@ def run_capture(source, duration, fps):
                                         else:
                                             pose.set_track(follow_message=(
                                                 f"跟随 {eff:.1f} m"))
+                            # ---- dense 3D (best-effort, separate from 2D) --
+                            try:
+                                cloud = pointcloud.depth_to_xyz(
+                                    depth, K, scale=src.depth_scale, stride=4)
+                                if cloud["xyz"].shape[0]:
+                                    cloud_frames += 1
+                                    if ground is None:
+                                        ground_buffer.append(cloud["xyz"])
+                                        if (len(ground_buffer) >= 2
+                                                or sum(len(c) for c in ground_buffer)
+                                                >= 2500):
+                                            fit = pointcloud.fit_ground(
+                                                np.vstack(ground_buffer))
+                                            ground_buffer = []
+                                            if _ground_usable(fit):
+                                                ground = fit
+                                    if ground is not None:
+                                        landmarks = row_landmarks(row)
+                                        coarse = threed.joints_3d(
+                                            landmarks, depth, K,
+                                            scale=src.depth_scale,
+                                            width=w, height=h)
+                                        seed = body_centroid
+                                        if seed is None:
+                                            hips = [coarse.get(k) for k in
+                                                    ("lh", "rh")]
+                                            hips = [p for p in hips
+                                                    if p is not None]
+                                            if hips:
+                                                seed = np.mean(hips, axis=0)
+                                        seg = pointcloud.segment_body(
+                                            cloud["xyz"], ground,
+                                            depth_band=(0.5, 4.5),
+                                            height_band=(0.05, 2.0),
+                                            centroid=seed,
+                                            centroid_radius=1.0,
+                                            min_points=20)
+                                        if (seg["body"].shape[0] < 20
+                                                and seed is not None):
+                                            # The person moved: retry without
+                                            # the stale centroid constraint.
+                                            seg = pointcloud.segment_body(
+                                                cloud["xyz"], ground,
+                                                depth_band=(0.5, 4.5),
+                                                height_band=(0.05, 2.0),
+                                                min_points=20)
+                                        body = seg["body"]
+                                        if body.shape[0]:
+                                            body_centroid = seg["centroid"]
+                                            if (ref_cloud is None
+                                                    or body.shape[0]
+                                                    > ref_cloud.shape[0]):
+                                                ref_cloud = body.copy()
+                                        refine = (body if body.shape[0] >= 20
+                                                  else cloud["xyz"])
+                                        slim = pose3d_from_row(
+                                            row, depth, K,
+                                            scale=src.depth_scale,
+                                            ground=ground, cloud_xyz=refine,
+                                            width=w, height=h)
+                                        if slim is not None:
+                                            series3d.append(slim)
+                                            cloud_ok += 1
+                                            cov = float(slim["coverage"])
+                                            if cov >= best_coverage:
+                                                best_coverage = cov
+                                                best_pose3d = slim
+                            except Exception as e:
+                                if cloud_error is None:
+                                    cloud_error = f"{type(e).__name__}: {e}"
+                                    print("3D frame failed:", cloud_error,
+                                          flush=True)
                         if state.STATE.get("track"):
                             u = (row["px_hip"][0] + row["px_ls"][0]
                                  + row["px_rs"][0]) / 3.0
@@ -125,12 +272,80 @@ def run_capture(source, duration, fps):
                              error="没有检测到完整人体，请让老人站在画面中并露出全身")
             return
         metrics = gait.analyze(series, min(elapsed, duration), fps)
+
+        # ---- finalise dense-3D metrics (always emit a block, even for the
+        # automatic 2D fallback, so the UI can explain what happened) --------
+        metrics_3d = None
+        if series3d:
+            try:
+                metrics_3d = threed.analyze_3d(
+                    series3d, duration=min(elapsed, duration), fps=fps)
+            except Exception as e:
+                print("3D session analysis failed:", e, flush=True)
+        if not metrics_3d:
+            metrics_3d = {
+                "frames": len(series3d),
+                "valid_frames": 0,
+                "coverage": 0.0,
+                "sufficient": False,
+                "fallback_2d": True,
+                "basis": "ground_frame",
+                "reason": ("ground_not_fit" if ground is None
+                           else "no_usable_3d_poses"),
+            }
+        metrics_3d["backend"] = pointcloud.BACKEND
+        metrics_3d["cloud_frames"] = int(cloud_frames)
+        metrics_3d["cloud_ok"] = int(cloud_ok)
+        metrics_3d["cloud_coverage"] = round(
+            cloud_ok / max(len(series), 1), 2)
+        if ground is not None:
+            metrics_3d["ground_inlier_ratio"] = round(
+                float(ground.get("inlier_ratio") or 0.0), 3)
+            if ground.get("rmse") is not None:
+                metrics_3d["ground_rmse_m"] = round(
+                    float(ground["rmse"]), 4)
+            metrics_3d["ground_normal"] = [
+                round(float(v), 4) for v in ground["normal"]]
+        metrics["metrics_3d"] = metrics_3d
+        metrics["fall_risk"] = threed.fall_risk_index(metrics_3d)
+        metrics["fallback_2d"] = bool(metrics_3d.get("fallback_2d", True))
+
         pose_path = os.path.join(HEALTH_DIR, f"pose_{ts}.png")
         gait_path = os.path.join(HEALTH_DIR, f"gait_{ts}.png")
         json_path = os.path.join(HEALTH_DIR, f"metrics_{ts}.json")
         if last_overlay is not None:
             cv2.imwrite(pose_path, last_overlay)
         gait.plot_gait(series, fps, gait_path)
+
+        # One downsampled reference cloud + one 3D skeleton overlay per session.
+        cloud_name = None
+        pose3d_name = None
+        ref_small = None
+        if ref_cloud is not None and len(ref_cloud):
+            try:
+                ref_small = pointcloud.downsample(ref_cloud, voxel=0.02)
+            except Exception:
+                ref_small = ref_cloud
+            try:
+                saved = pointcloud.save_reference_cloud(
+                    os.path.join(HEALTH_DIR, f"cloud_{ts}.ply"), ref_small)
+                if saved:
+                    cloud_name = os.path.basename(saved)
+            except Exception as e:
+                print("reference cloud save failed:", e, flush=True)
+        if best_pose3d is not None:
+            pose3d_path = os.path.join(HEALTH_DIR, f"pose3d_{ts}.png")
+            try:
+                if threed.plot_pose_3d(best_pose3d, pose3d_path,
+                                       cloud=ref_small):
+                    pose3d_name = os.path.basename(pose3d_path)
+            except Exception as e:
+                print("3D overlay failed:", e, flush=True)
+        if cloud_name:
+            metrics["cloud_path"] = cloud_name
+        if pose3d_name:
+            metrics["pose3d_path"] = pose3d_name
+
         with open(json_path, "w", encoding="utf-8") as f:
             json.dump(metrics, f, ensure_ascii=False, indent=2)
         report, tips, risk = store.make_report(metrics)
@@ -143,6 +358,9 @@ def run_capture(source, duration, fps):
             "session_id": session_id,
             "ts": ts,
             "metrics": metrics,
+            "metrics_3d": metrics.get("metrics_3d"),
+            "fall_risk": metrics.get("fall_risk"),
+            "fallback_2d": metrics.get("fallback_2d"),
             "quality": store.session_quality(metrics),
             "report": report,
             "tips": tips,
@@ -150,6 +368,8 @@ def run_capture(source, duration, fps):
             "pose": pose_name,
             "gait": gait_name,
             "json": json_name,
+            "cloud": cloud_name,
+            "pose3d": pose3d_name,
         }
         with state.LOCK:
             state.STATE.update(running=False, progress=1.0, latest=latest, error=None)

@@ -1100,10 +1100,246 @@ def test_health_threed_fallrisk():
     good.append(check("fallrisk low coverage suppressed",
                       bool(slow_cov["index"] is None
                            and slow_cov["fallback_2d"]), True))
+    low_cloud = threed.fall_risk_index(dict(m, cloud_coverage=0.2))
+    good.append(check("fallrisk low cloud coverage suppressed",
+                      bool(low_cloud["index"] is None
+                           and low_cloud["fallback_2d"]), True))
+    partial_cloud = threed.fall_risk_index(dict(m, cloud_coverage=0.7))
+    good.append(check("fallrisk partial cloud coverage lowers confidence",
+                      bool(partial_cloud["confidence"] <= 0.7), True))
     good.append(check("fallrisk insufficient text non-clinical",
                       "非医学诊断" in threed.format_fall_risk(rins), True))
     good.append(check("fallrisk insufficient text says data lacking",
                       "数据不足" in threed.format_fall_risk(rins), True))
+    return all(good)
+
+
+def test_health_capture_3d_bridge():
+    """Offline 2D-row -> dense-3D bundle bridge and headless 3D overlay.
+
+    Builds one analytic pose in the ground frame, projects it into a synthetic
+    depth image exactly like the D455 does, then runs the real
+    ``capture.pose3d_from_row`` path. Checks the lifted ground-frame joints,
+    CoM/angles, graceful ground/missing-landmark fallbacks, and that both the
+    with-cloud and skeleton-only overlays render without a display.
+    """
+    import os
+    import tempfile
+
+    import numpy as np
+    from health import capture, pointcloud, threed
+
+    good = []
+    fx = fy = 386.0
+    cx, cy = 320.0, 240.0
+    K = (fx, fy, cx, cy)
+    scale = 0.001
+    H, W = 480, 640
+    ground = {"normal": np.array([0.0, -1.0, 0.0], np.float32),
+              "d": 0.6, "inlier_ratio": 0.9, "rmse": 0.003}
+
+    # Ground frame is (right, height above floor, forward) metres.
+    joints_g = {
+        "nose": (0.0, 1.55, 2.0),
+        "ls": (-0.18, 1.35, 2.0), "rs": (0.18, 1.35, 2.0),
+        "le": (-0.22, 1.05, 2.0), "re": (0.22, 1.05, 2.0),
+        "lw": (-0.24, 0.85, 2.0), "rw": (0.24, 0.85, 2.0),
+        "lh": (-0.10, 0.90, 2.0), "rh": (0.10, 0.90, 2.0),
+        "lk": (-0.10, 0.48, 2.0), "rk": (0.10, 0.48, 2.0),
+        "la": (-0.10, 0.04, 2.02), "ra": (0.10, 0.04, 2.02),
+    }
+    px_keys = {
+        "nose": "px_nose", "ls": "px_ls", "rs": "px_rs",
+        "le": "px_le", "re": "px_re", "lw": "px_lw", "rw": "px_rw",
+        "lh": "px_lh", "rh": "px_rh", "lk": "px_lk", "rk": "px_rk",
+        "la": "px_ankle_l", "ra": "px_ankle_r",
+    }
+    row = {"t": 0.0}
+    depth = np.zeros((H, W), np.uint16)
+    for name, (r, h, f) in joints_g.items():
+        u = int(round(cx + r * fx / f))
+        v = int(round(cy + (0.6 - h) * fy / f))
+        row[px_keys[name]] = np.array([u, v], float)
+        depth[max(0, v - 5):v + 6, max(0, u - 5):u + 6] = int(f / scale)
+    # A joint that was not detected must simply be skipped.
+    row["px_lw"] = None
+
+    cloud = pointcloud.depth_to_xyz(depth, K, scale, stride=1)
+    good.append(check("capture bridge cloud has points",
+                      bool(cloud["xyz"].shape[0] > 0), True))
+    good.append(check("capture row_landmarks count",
+                      len(capture.row_landmarks(row)), 12))
+    bundle = capture.pose3d_from_row(
+        row, depth, K, scale=scale, ground=ground,
+        cloud_xyz=cloud["xyz"], width=W, height=H)
+    good.append(check("capture bridge returns bundle",
+                      bundle is not None, True))
+    good.append(check("capture bridge keeps overlay frame",
+                      isinstance(bundle.get("frame"), dict), True))
+    good.append(check("capture bridge full core coverage",
+                      bundle["coverage"], 1.0))
+    errs = []
+    for name in ("la", "ra", "lh", "rh", "ls", "rs", "lk", "rk"):
+        errs.append(float(np.linalg.norm(
+            np.asarray(bundle["joints_ground"][name])
+            - np.asarray(joints_g[name]))))
+    good.append(check("capture bridge joint round-trip <5mm",
+                      bool(max(errs) < 0.005), True))
+    good.append(check("capture bridge CoM present",
+                      bundle["com_ground"] is not None, True))
+    good.append(check("capture bridge upright trunk",
+                      bool(abs(bundle["trunk_lean_3d_deg"]) < 2.0), True))
+    good.append(check("capture bridge 3D knee angles present",
+                      bool(np.isfinite(bundle["angles"]["knee_3d_l"])
+                           and np.isfinite(bundle["angles"]["knee_3d_r"])),
+                      True))
+
+    # Missing ground / no landmarks / bad row all fall back to 2D.
+    good.append(check("capture bridge no ground -> None",
+                      capture.pose3d_from_row(row, depth, K, ground=None),
+                      None))
+    good.append(check("capture bridge no landmarks -> None",
+                      capture.pose3d_from_row({}, depth, K, ground=ground),
+                      None))
+    good.append(check("capture ground accepts exact fit",
+                      capture._ground_usable(ground), True))
+    good.append(check("capture ground rejects empty fit",
+                      capture._ground_usable(None), False))
+    good.append(check("capture ground rejects low inliers",
+                      capture._ground_usable(
+                          dict(ground, inlier_ratio=0.05)), False))
+
+    tmp = tempfile.mkdtemp()
+    p1 = threed.plot_pose_3d(bundle, os.path.join(tmp, "with_cloud.png"),
+                             cloud=cloud["xyz"])
+    p2 = threed.plot_pose_3d(bundle, os.path.join(tmp, "skeleton.png"))
+    good.append(check("plot_pose_3d with cloud writes png",
+                      bool(p1 and os.path.getsize(p1) > 1000), True))
+    good.append(check("plot_pose_3d skeleton-only writes png",
+                      bool(p2 and os.path.getsize(p2) > 1000), True))
+    good.append(check("plot_pose_3d empty bundle -> None",
+                      threed.plot_pose_3d(None, os.path.join(tmp, "x.png")),
+                      None))
+    return all(good)
+
+
+def test_health_store_3d():
+    """Hermetic persistence/CSV/report coverage for the dense-3D fields."""
+    import os
+    import sqlite3
+    import tempfile
+
+    from health import store, threed, views
+
+    good = []
+    series, _, _, _ = _synthetic_walk(0.5)
+    m3 = threed.analyze_3d(series)
+    m3["backend"] = "numpy"
+    m3["cloud_coverage"] = 0.9
+    m3["ground_inlier_ratio"] = 0.95
+    m3["ground_rmse_m"] = 0.004
+    fr = threed.fall_risk_index(m3)
+    good.append(check("store3d fixture sufficient", m3["sufficient"], True))
+    good.append(check("store3d fixture has score",
+                      bool(fr["index"] is not None), True))
+
+    metrics = {
+        "frame_ratio": 0.9, "frames": 300, "depth_frames": 290,
+        "step_count": m3["step_count"], "duration_s": 6.0,
+        "cadence_spm": m3["cadence_spm"], "knee_symmetry_pct": 4.0,
+        "distance_m": 2.0, "step_length_m": 0.59, "depth_used": True,
+        "metrics_3d": m3, "fall_risk": fr, "fallback_2d": False,
+        "cloud_path": "cloud_test.ply", "pose3d_path": "pose3d_test.png",
+    }
+    report, tips, risk = store.make_report(metrics)
+    good.append(check("store3d report non-clinical",
+                      "非医学诊断" in report, True))
+    good.append(check("store3d report names fall screening",
+                      "跌倒风险筛查" in report, True))
+    good.append(check("store3d report mentions 3D point cloud",
+                      "点云" in report, True))
+    good.append(check("store3d report no duplicated period",
+                      "。。" not in report, True))
+    good.append(check("store3d report risk label valid",
+                      risk in ("低", "中", "高", "数据不足"), True))
+
+    # Legacy metrics without a 3D block must not grow 3D text.
+    legacy = {k: v for k, v in metrics.items()
+              if k not in ("metrics_3d", "fall_risk", "fallback_2d",
+                           "cloud_path", "pose3d_path")}
+    legacy_report, _, _ = store.make_report(legacy)
+    good.append(check("store3d legacy report has no 3D screening",
+                      "跌倒风险筛查" not in legacy_report, True))
+
+    real_db = store.DB_PATH
+    store.DB_PATH = os.path.join(tempfile.mkdtemp(), "health3d.db")
+    try:
+        store.init_db()
+        sid = store.save_session("20990103_000000", metrics, report, tips,
+                                 risk, "pose_test.png", "gait_test.png",
+                                 "metrics_test.json")
+        good.append(check("store3d session id", bool(sid), True))
+        with sqlite3.connect(store.DB_PATH) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT * FROM sessions").fetchone()
+        latest = store.row_to_latest(row)
+        good.append(check("store3d latest metrics_3d",
+                          latest["metrics_3d"]["backend"], "numpy"))
+        good.append(check("store3d latest fall score",
+                          latest["fall_risk"]["index"], fr["index"]))
+        good.append(check("store3d latest cloud link",
+                          latest["cloud"], "cloud_test.ply"))
+        good.append(check("store3d latest overlay link",
+                          latest["pose3d"], "pose3d_test.png"))
+        good.append(check("store3d latest no fallback",
+                          latest["fallback_2d"], False))
+
+        rows = store.recent_sessions()
+        good.append(check("store3d recent speed",
+                          rows[0]["gait_speed_mps"],
+                          m3["gait_speed_mps"]))
+        good.append(check("store3d recent sway",
+                          rows[0]["com_sway_ml_m"],
+                          m3["com_sway_ml_m"]))
+        good.append(check("store3d recent fall index",
+                          rows[0]["fall_risk_index"], fr["index"]))
+        good.append(check("store3d recent fall level",
+                          rows[0]["fall_risk_level"], fr["level"]))
+        good.append(check("store3d recent has_3d", rows[0]["has_3d"], True))
+        good.append(check("store3d recent backend",
+                          rows[0]["backend"], "numpy"))
+
+        csv_text = store.sessions_csv()
+        header = csv_text.splitlines()[0].split(",")
+        for col in ("gait_speed_mps", "com_sway_ml_m", "fall_risk_index",
+                    "fall_risk_level", "has_3d", "backend"):
+            good.append(check(f"store3d csv column {col}",
+                              col in header, True))
+        fields = csv_text.splitlines()[1].split(",")
+        good.append(check("store3d csv fall index",
+                          fields[header.index("fall_risk_index")],
+                          str(fr["index"])))
+        good.append(check("store3d csv has_3d",
+                          fields[header.index("has_3d")], "1"))
+    finally:
+        store.DB_PATH = real_db
+
+    # The rendered pages must expose the 3D rows, the fall-risk card and the
+    # non-clinical wording (structure check only; no browser needed).
+    good.append(check("views main has 3D speed row",
+                      "m_speed3d" in views.HTML, True))
+    good.append(check("views main has fall-risk renderer",
+                      "renderFallRisk" in views.HTML, True))
+    good.append(check("views main has reference-cloud link",
+                      "3D 参考点云" in views.HTML, True))
+    good.append(check("views main says non-diagnosis",
+                      "非医学诊断" in views.HTML, True))
+    good.append(check("views history has 3D screening column",
+                      "3D筛查" in views.HISTORY_HTML, True))
+    good.append(check("views history reads fall-risk index",
+                      "fall_risk_index" in views.HISTORY_HTML, True))
+    good.append(check("views history says non-diagnosis",
+                      "不是医学诊断" in views.HISTORY_HTML, True))
     return all(good)
 
 
@@ -1115,7 +1351,9 @@ def main():
                test_health_pointcloud_pipeline(),
                test_health_threed_pipeline(),
                test_health_threed_gait3d(),
-               test_health_threed_fallrisk()]
+               test_health_threed_fallrisk(),
+               test_health_capture_3d_bridge(),
+               test_health_store_3d()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

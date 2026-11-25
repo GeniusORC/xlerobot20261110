@@ -1,11 +1,13 @@
 # 3D point-cloud gait & fall-risk analysis — design plan
 
 Status: **in progress** — P1 (`health/pointcloud.py`), P2 (`health/threed.py`:
-skeleton/frame/CoM), P3 (`threed.analyze_3d`: 3D gait events/metrics) and P4
-(`threed.fall_risk_index` + non-clinical report, with 2D fallback) are
-implemented and covered by the offline harness (238 checks). P5 capture/store/
-UI integration and P6 live validation remain. Drives the grant requirement
-"Depth → point cloud (XYZ)" for the fixed health station.
+skeleton/frame/CoM), P3 (`threed.analyze_3d`: 3D gait events/metrics), P4
+(`threed.fall_risk_index` + non-clinical report, with 2D fallback) and P5
+(capture integration, one reference cloud + 3D overlay per session, 3D
+metrics/fall-risk rows in the UI, CSV/API fields) are implemented and covered by
+the offline harness (292 checks). P6 live hardware validation with a person
+present remains. Drives the grant requirement "Depth → point cloud (XYZ)" for
+the fixed health station.
 
 > Scope honesty: this is a Route A system/feasibility upgrade. There is **no
 > clinical ground truth** (no IMU/markers, no validated cohort), so every
@@ -86,16 +88,25 @@ segment_body(xyz, ground, depth_band=(0.5,4.5), height_band=(0.0,2.0),
 | `ground_rmse_m`, `ground_inlier_ratio` | plane-fit quality / confidence |
 | `cloud_coverage` | fraction of nominal frames with a usable body cloud |
 | `step_length_3d_m`, `stride_length_3d_m` | ground-relative, left/right |
+| `step_length_left_m`, `step_length_right_m`, `step_symmetry_pct` | left/right step and asymmetry |
+| `stride_length_sd_m`, `stride_length_cv_pct` | stride variability |
 | `stride_width_m` | base-of-support width |
 | `foot_clearance_m` | max foot height above ground in swing |
 | `gait_speed_mps` | travelled distance / walk duration |
-| `knee_3d_*`, `hip_3d_*` | true 3D joint angles |
+| `knee_3d_*`, `hip_3d_*` | true 3D joint angles (averaged in `analyze_3d`) |
 | `swing_s`, `stance_s`, `double_support_s`, `double_support_pct` | temporal phases |
 | `com_excursion_vertical_m` | vertical CoM travel |
 | `com_sway_ml_m`, `com_sway_ap_m` | medio-lateral / anteroposterior CoM std |
 | `trunk_lean_3d_deg` | lean vs ground normal |
 | `backend` | `"open3d"` / `"numpy"` |
+| `cloud_frames`, `cloud_ok`, `cloud_coverage` | capture-level dense-cloud availability |
+| `ground_rmse_m`, `ground_inlier_ratio`, `ground_normal` | floor-fit quality/debug |
 | `fallback_2d` | bool, true when 3D coverage was insufficient |
+
+The capture layer also stores `metrics["fall_risk"]` (the complete P4 result),
+and adds `cloud_path` / `pose3d_path` for the one reference cloud and one
+overlay PNG per session. Those files are served by the existing `/files/<name>`
+route; no new endpoint or DB column is required.
 
 ### 4.4 Fall-risk index (rule-based, non-clinical)
 - Inputs: gait speed, cadence, stride-length variability, double-support %,
@@ -109,10 +120,17 @@ segment_body(xyz, ground, depth_band=(0.5,4.5), height_band=(0.0,2.0),
 ## 5. Coordinate frames & robustness
 
 - Reuse the existing body-frame convention (`up/right/fwd` in `gait.add_depth`)
-  so measurements stay invariant to head pan/tilt and base motion — the property
-  that already makes the moving head camera usable.
-- Ground normal supplies an independent vertical reference; cross-check it
-  against the skeleton `up` axis and flag disagreement.
+  for the 2D fallback so those measurements stay invariant to head pan/tilt and
+  base motion.
+- The dense-3D path fits the floor **once at capture start** and reuses that
+  camera-frame plane. This is valid for the default static-head/static-base
+  capture. If head tracking or base following is enabled, the camera-frame floor
+  rotates/translates, so P6 must either (a) validate with those motions off, or
+  (b) add periodic refitting / ground-plane tracking before making any moving-
+  camera 3D claim. The walking direction itself is estimated from CoM travel, so
+  step/stride lengths do not assume the camera axis.
+- The ground normal supplies the vertical reference; a future cross-check
+  against the skeleton `up` axis should flag disagreement (P6 hardening).
 - Every 3D estimate carries a coverage/confidence flag; self-occlusion or feet
   leaving frame automatically falls back to the current 2D metrics.
 
@@ -132,7 +150,8 @@ segment_body(xyz, ground, depth_band=(0.5,4.5), height_band=(0.0,2.0),
   the existing `metrics` JSON (preferred — no schema churn; add explicit columns
   only for fields used by SQL sorting/filtering).
 - `recent_sessions`/`sessions_csv`: append selected 3D columns
-  (`gait_speed_mps`, `com_sway_ml_m`, `fall_risk_index`, `backend`).
+  (`gait_speed_mps`, `com_sway_ml_m`, `fall_risk_index`, `fall_risk_level`,
+  `has_3d`, `backend`); the trend endpoint exposes the same additive fields.
 - New endpoint only if needed for the reference cloud; otherwise reuse
   `/files/<name>` for the saved `.npz`/PNG. No change to existing route
   contracts; new keys are additive.
