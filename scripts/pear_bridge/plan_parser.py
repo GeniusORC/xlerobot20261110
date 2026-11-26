@@ -17,7 +17,7 @@ executable:
 * ``command``   -- one of stop / come / look / report, matching
                    ``POST /command``;
 * everything else -- ``unsupported`` with a reason (arm manipulation has no
-  HTTP control surface on XLeRobot 0.3.0, follow needs a separate tracker).
+  HTTP control surface on XLeRobot 0.4.0, follow needs a separate tracker).
 
 Anything without an explicit amount (``"前进"`` with no distance) becomes
 ``needs_amount`` so a runner can ask the operator instead of guessing.  A
@@ -179,7 +179,7 @@ def classify(fragment):
 
     if any(word in text for word in _ARM_WORDS):
         return {"action": "unsupported", "status": "unsupported",
-                "reason": "XLeRobot 0.3.0 的 HTTP 控制面没有机械臂位姿接口"}
+                "reason": "XLeRobot 0.4.0 的 HTTP 控制面没有机械臂位姿接口"}
 
     move = _move_step(text)
     if move:

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Regression tests for the Route A safety guards and run-directory logic.
+"""Offline regression tests for the Route A safety guards and pipelines.
 
-Run with:  .venv/bin/python experiments/test_harness.py
+Run with:  ./scripts/check.sh          (compile + this suite)
+or:        .venv/bin/python experiments/test_harness.py
 
 These are offline unit tests: no robot, no network, no LLM endpoint. They lock
-the two behaviors a reviewer would most want to see verified:
+the behaviors a reviewer would most want to see verified:
 
   1. deterministic narration/metaphor text never reaches a robot tool, while
      short imperative commands still do;
-  2. every harness in one invocation writes into the same run directory.
+  2. every harness in one invocation writes into the same run directory;
+  3. head-authority leases and follow/stop precedence;
+  4. the 2D gait, point-cloud, 3D gait and fall-risk pipelines on synthetic data;
+  5. capture/storage/CSV integration and the display-only live cloud;
+  6. the PEAR planner whitelist, limits, negation refusal and CLI;
+  7. the preflight secret/bind scanners.
 """
 import os
 import sys
