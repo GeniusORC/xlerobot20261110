@@ -1726,6 +1726,39 @@ def test_pear_bridge_offline():
     return all(good)
 
 
+def test_preflight_guards():
+    """Offline locks for the preflight secret/bind scanners.
+
+    These are the two checks that must never silently pass a real leak or a
+    non-loopback bind. No filesystem or network access is required.
+    """
+    import preflight
+
+    good = []
+    good.append(check("preflight detects openai-style key",
+                      bool(preflight.SECRET_RE.search("LLM_API_KEY=sk-" + "a" * 24)),
+                      True))
+    # Build the fixture at runtime so the scanner does not flag this test file.
+    good.append(check("preflight detects private key block",
+                      bool(preflight.SECRET_RE.search(
+                          "-----BEGIN " + "RSA PRIVATE KEY-----")), True))
+    good.append(check("preflight ignores env var reference",
+                      bool(preflight.SECRET_RE.search(
+                          'key = os.environ.get("LLM_API_KEY", "")')), False))
+    dotted = "0.0.0." + "0"
+    good.append(check("preflight detects 0.0.0.0 host bind",
+                      bool(preflight.BIND_RE.search(
+                          'app.run(host="' + dotted + '")')), True))
+    good.append(check("preflight detects 0.0.0.0 tuple bind",
+                      bool(preflight.BIND_RE.search(
+                          'ThreadingHTTPServer(("' + dotted + '", 8084), H)')),
+                      True))
+    good.append(check("preflight ignores loopback bind",
+                      bool(preflight.BIND_RE.search(
+                          'app.run(host="127.0.0.1")')), False))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -1738,7 +1771,8 @@ def main():
                test_health_capture_3d_bridge(),
                test_health_store_3d(),
                test_health_live_cloud(),
-               test_pear_bridge_offline()]
+               test_pear_bridge_offline(),
+               test_preflight_guards()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

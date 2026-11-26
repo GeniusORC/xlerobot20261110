@@ -161,6 +161,10 @@ never send health or identity data through it. See `docs/plan_pear_bridge.md`.
 # camera, network or LLM). Run this before every commit.
 ./scripts/check.sh
 
+# Offline pre-flight: config, venvs, tracked secrets, loopback binds, hardware
+# presence. Does not start services or move the robot. --network also probes PEAR.
+.venv/bin/python scripts/preflight.py
+
 # D455 (USB3, ~30 Hz color + depth)
 .venv/bin/python scripts/test_d455.py
 
@@ -228,5 +232,7 @@ ros2 launch realsense2_camera rs_launch.py \
   code 1; update `pear.base_url` when a new URL is published. Do not send health,
   identity or other private data through this third-party service.
 
-See `docs/setup.md` for details, and `docs/PROJECT_STATUS.md` for the verified vs.
-unverified boundary and the current risk register.
+See `docs/setup.md` for details, `docs/RUNBOOK_ONSITE.md` for the step-by-step
+on-site session (start stack, P6 3D validation, PEAR live check, wrist camera),
+and `docs/PROJECT_STATUS.md` for the verified vs. unverified boundary and the
+current risk register.
