@@ -1,7 +1,7 @@
 # PEAR 在线 API → XLeRobot 0.3.0 控制接入方案
 
-日期：2026-11-25
-状态：**方案待确认**（未改任何运行中服务）
+日期：2026-11-25（Phase A 实施 2026-11-26）
+状态：**Phase A 已实现**（规划器/解析器/CLI + 36 项离线测试，仍不下发机器人命令）；Phase B 待确认
 
 ## 1. 两边实际能力（已实测/读码确认）
 
@@ -92,3 +92,33 @@ plan_runner.py ── 逐条 ──▶ robot_api
 ## 6. 验收方式
 - Phase A：CLI 对 5 条录制指令的结构化结果与夹具一致；断网/坏 URL 返回中文错误且退出码非 0；harness 全绿。
 - Phase B：机器人未连接时执行按钮禁用；连接后在空地上用“前进 0.3 米 → 左转 90 度 → 停下”实测，语音“停下”可随时打断。
+
+## 7. Phase A 使用方式（已可用）
+
+```bash
+# 调 PEAR 并解析（默认读 config.yaml 的 pear.base_url）
+.venv/bin/python scripts/pear_plan.py "任务：前进1米，然后左转90度，再停下。请输出分步动作指令。"
+
+# 只解析已保存的 PEAR 回复，不联网
+.venv/bin/python scripts/pear_plan.py --file /tmp/pear_reply.txt
+
+# 机器可读输出；--strict 在计划含 unsupported/待补数量时退出码 3
+.venv/bin/python scripts/pear_plan.py --file /tmp/pear_reply.txt --json --strict
+```
+
+输出约定：
+- `action=move`：`forward_m`（正=前进）、`turn_deg`（正=左转），对应 `POST /move`；
+- `action=command`：`intent` ∈ stop/come/look/report，对应 `POST /command`；
+- `status=needs_amount`：缺距离/角度，执行前必须人工补充；
+- `status=unsupported`：手臂操作、跟随模式或未识别文本，附中文原因；
+- `safe_to_execute` 只有在全部步骤可执行、数量齐全且未超 ±2 m / ±180° 时才为真。
+
+Phase A 的 CLI **只打印计划，不调用 robot_api**。
+
+## 8. 线上状态与运维注意（2026-11-26）
+
+- 原 Gradio 地址 `https://66eec158620867e250.gradio.live` 已返回 404（临时域名随 demo 重启失效）。
+  客户端会返回“PEAR 请求失败（HTTP 404）”并退出码 1，不会产生任何机器人动作。
+- 恢复步骤：拿到新的 `*.gradio.live` 地址后，只改 `config.yaml` 的 `pear.base_url`，代码无需改动；
+  可用 `curl -s -o /dev/null -w "%{http_code}" <新地址>/gradio_api/info` 先确认 200。
+- 该链路是第三方免费服务：只发任务短句，不发健康数据、姓名、住址等隐私内容。

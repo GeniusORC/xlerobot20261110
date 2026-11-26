@@ -1542,6 +1542,176 @@ def test_health_live_cloud():
     return all(good)
 
 
+def test_pear_bridge_offline():
+    """Offline locks for the Phase A PEAR planner bridge.
+
+    Locks Chinese number/step parsing, the robot_api whitelist, limit and
+    ambiguity flags, the CLI renderer/exit codes, the SSE decoder, URL
+    validation and the configured base URL. No network and no robot calls.
+    """
+    import contextlib
+    import io
+    import json
+    import tempfile
+
+    from config_loader import CFG
+    from pear_bridge import client, plan, plan_parser as pp
+
+    good = []
+    sample = ("当然可以，以下是分步动作指令：\n\n"
+              "1. 前进1米。\n2. 左转90度。\n3. 停下。")
+    parsed = pp.parse_plan(sample)
+    good.append(check("pear sample step count", len(parsed["steps"]), 3))
+    good.append(check("pear sample forward", parsed["steps"][0]["forward_m"], 1.0))
+    good.append(check("pear sample turn", parsed["steps"][1]["turn_deg"], 90.0))
+    good.append(check("pear sample stop", parsed["steps"][2]["intent"], "stop"))
+    good.append(check("pear sample all executable", parsed["executable"], 3))
+    good.append(check("pear sample safe", parsed["safe_to_execute"], True))
+    good.append(check("pear meta line skipped",
+                      any("当然" in s["raw"] for s in parsed["steps"]), False))
+
+    back = pp.parse_plan("向后退50厘米")["steps"][0]
+    good.append(check("pear backward cm -> -0.5m", back["forward_m"], -0.5))
+    right = pp.parse_plan("右转90度")["steps"][0]
+    good.append(check("pear right turn is negative", right["turn_deg"], -90.0))
+
+    over = pp.parse_plan("前进5米")
+    good.append(check("pear over-limit flagged",
+                      over["steps"][0]["within_limits"], False))
+    good.append(check("pear over-limit not safe",
+                      over["safe_to_execute"], False))
+
+    vague = pp.parse_plan("前进")
+    good.append(check("pear vague distance needs amount",
+                      vague["steps"][0]["status"], "needs_amount"))
+    good.append(check("pear vague distance not safe",
+                      vague["safe_to_execute"], False))
+
+    arm = pp.parse_plan("把瓶子放进盒子里")["steps"][0]
+    good.append(check("pear arm action unsupported", arm["status"], "unsupported"))
+    good.append(check("pear arm reason names the arm",
+                      "机械臂" in arm["reason"], True))
+    follow = pp.parse_plan("跟着我走")["steps"][0]
+    good.append(check("pear follow unsupported",
+                      follow["status"], "unsupported"))
+
+    prose = pp.parse_plan("先向前走0.5米，然后右转45度，最后停下。")
+    good.append(check("pear prose three steps", len(prose["steps"]), 3))
+    good.append(check("pear prose forward", prose["steps"][0]["forward_m"], 0.5))
+    good.append(check("pear prose turn", prose["steps"][1]["turn_deg"], -45.0))
+    cn = pp.parse_plan("再向右转九十度")
+    good.append(check("pear chinese angle",
+                      cn["steps"][0]["turn_deg"], -90.0))
+    good.append(check("pear raw strips conjunction",
+                      cn["steps"][0]["raw"], "向右转九十度"))
+
+    good.append(check("pear meta-only no steps",
+                      len(pp.parse_plan("好的，希望对您有帮助！")["steps"]), 0))
+    good.append(check("pear numbers",
+                      [pp.cn_number(x) for x in ("十", "三十", "半", "二十三")],
+                      [10.0, 30.0, 0.5, 23.0]))
+
+    # SSE decoding: heartbeats ignored, final data wins, error events raise.
+    sse = ["event: heartbeat", "data: null", "",
+           "event: complete", 'data: ["1. 前进1米。"]', ""]
+    good.append(check("pear sse decodes text",
+                      client.parse_sse(sse), "1. 前进1米。"))
+    try:
+        client.parse_sse(["event: error", 'data: "404: Not Found"', ""])
+        sse_error = None
+    except client.PearError as e:
+        sse_error = str(e)
+    good.append(check("pear sse error surfaces",
+                      bool(sse_error and "404" in sse_error), True))
+
+    try:
+        client.validate_base_url("ftp://x")
+        ftp_ok = True
+    except client.PearError:
+        ftp_ok = False
+    good.append(check("pear rejects ftp url", ftp_ok, False))
+    good.append(check("pear strips trailing slash",
+                      client.validate_base_url("https://ok.example/"),
+                      "https://ok.example"))
+    good.append(check("pear config has base url",
+                      str(CFG.get("pear", {}).get("base_url", "")).startswith(
+                          "https://"), True))
+
+    # End-to-end two-step flow against a loopback mock of the Gradio API.
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length))
+            seen["path"] = self.path
+            seen["instruction"] = body["data"][0]
+            out = json.dumps({"event_id": "evt1"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def do_GET(self):
+            seen["stream"] = self.path
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(
+                b"event: heartbeat\ndata: null\n\n"
+                b'event: complete\ndata: ["1. \\u524d\\u8fdb1\\u7c73\\u3002"]\n\n')
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        reply = client.generate_action("测试任务", base_url=base)
+        good.append(check("pear client two-step reply", reply, "1. 前进1米。"))
+        good.append(check("pear client post path",
+                          seen.get("path"), "/gradio_api/call/generate_action"))
+        good.append(check("pear client stream path",
+                          seen.get("stream"),
+                          "/gradio_api/call/generate_action/evt1"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
+                                     encoding="utf-8") as fh:
+        fh.write(sample)
+        path = fh.name
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = plan.main(["--file", path])
+        out = buf.getvalue()
+        good.append(check("pear cli parse exit 0", code, 0))
+        good.append(check("pear cli renders counts", "可执行 3" in out, True))
+        good.append(check("pear cli renders steps", "前进1米" in out, True))
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = plan.main(["--file", path, "--json"])
+        doc = json.loads(buf.getvalue())
+        good.append(check("pear cli json steps", len(doc["steps"]), 3))
+
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("把瓶子放进盒子里")
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = plan.main(["--file", path, "--strict"])
+        good.append(check("pear cli strict unsupported exit 3", code, 3))
+    finally:
+        os.unlink(path)
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -1553,7 +1723,8 @@ def main():
                test_health_threed_fallrisk(),
                test_health_capture_3d_bridge(),
                test_health_store_3d(),
-               test_health_live_cloud()]
+               test_health_live_cloud(),
+               test_pear_bridge_offline()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

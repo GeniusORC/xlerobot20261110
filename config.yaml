@@ -34,6 +34,13 @@ services:
   health_web:  "http://127.0.0.1:8084"
   face_web:    "http://127.0.0.1:8086"
 
+pear:
+  # Public Gradio demo used as an offline task planner (not a controller).
+  # The *.gradio.live domain is temporary: update it when the demo restarts.
+  base_url: "https://66eec158620867e250.gradio.live"
+  request_timeout_s: 30
+  result_timeout_s: 180
+
 face:
   # 1-based index from `xrandr` order: 1 = laptop panel, 2 = external monitor.
   # Check with: .venv/bin/python scripts/face_display.py --list-monitors
