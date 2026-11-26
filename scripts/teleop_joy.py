@@ -52,7 +52,6 @@ import argparse
 import glob
 import os
 import struct
-import sys
 import threading
 import time
 

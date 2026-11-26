@@ -235,7 +235,6 @@ def analyze(series, duration, fps):
     ts = np.array([s.get("t", np.nan) for s in series], dtype=float)
     uniform = (np.isfinite(ts).all() and len(series) > 2
                and ts[-1] - ts[0] > 0.5)
-    t = ts if uniform else np.arange(len(series)) / max(fps, 1e-6)
     kL, kR = arr("knee_l"), arr("knee_r")
     hL, hR = arr("hip_l"), arr("hip_r")
     trunk = arr("trunk")

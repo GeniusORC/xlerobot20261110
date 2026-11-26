@@ -12,7 +12,7 @@ import os
 import sqlite3
 from datetime import datetime
 
-from . import gait, state
+from . import state
 from .state import DB_PATH, HEALTH_DIR
 
 

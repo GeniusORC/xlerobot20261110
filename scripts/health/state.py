@@ -10,7 +10,7 @@ health_station_web.py so behaviour is unchanged.
 import os
 import threading
 
-from config_loader import CFG, service_url
+from config_loader import service_url
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HEALTH_DIR = os.path.join(ROOT, "data", "health")

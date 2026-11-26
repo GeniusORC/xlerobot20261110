@@ -3,8 +3,6 @@
 
 Every call is best-effort: if the face is not running the robot still talks.
 """
-import os
-
 import requests
 from config_loader import service_url
 

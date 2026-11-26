@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-import sys, os
+import os
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import CFG
 

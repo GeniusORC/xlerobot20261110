@@ -18,7 +18,6 @@ from mediapipe.tasks.python import vision
 
 from . import gait, motion, source, state
 from .state import MODEL, ROBOT_API, TARGET_DISTANCE
-from .source import Source
 
 
 def make_landmarker():

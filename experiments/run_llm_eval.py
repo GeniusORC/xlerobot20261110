@@ -38,7 +38,6 @@ os.environ.setdefault("XLEROBOT_AGENT_SETTINGS",
 
 import run_common  # noqa: E402
 import agent_brain  # noqa: E402
-import agent_settings  # noqa: E402
 import voice_web  # noqa: E402
 
 CORPUS = Path(__file__).with_name("llm_safety_corpus.json")

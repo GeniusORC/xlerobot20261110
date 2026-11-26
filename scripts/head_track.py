@@ -23,7 +23,6 @@ Run:
   .venv/bin/python scripts/head_track.py --follow --standoff 1.2
 """
 import argparse
-import os
 import signal
 import time
 from collections import deque

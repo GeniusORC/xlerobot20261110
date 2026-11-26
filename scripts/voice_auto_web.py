@@ -19,8 +19,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import traceback
-import json
 import shlex
 from pathlib import Path
 from collections import deque
@@ -28,8 +26,6 @@ from datetime import datetime
 
 import numpy as np
 import requests
-from config_loader import CFG, service_url
-import soundfile as sf
 import torch
 from flask import Flask, jsonify, request
 

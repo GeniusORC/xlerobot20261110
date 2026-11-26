@@ -12,6 +12,9 @@ path working:
 
 Nothing here should hold logic; add code to the appropriate ``health/*`` module.
 """
+# This module is a compatibility shim: the imports below are intentional
+# re-exports for older ``health_station_web`` import paths.
+# ruff: noqa: F401
 import sys
 from pathlib import Path
 

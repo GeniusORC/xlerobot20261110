@@ -23,7 +23,6 @@ import argparse
 import builtins
 import math
 import json
-from pathlib import Path
 import os
 import queue
 import threading
@@ -893,7 +892,6 @@ def arm_gripper():
     if not isinstance(open_it, bool):
         return jsonify({"error": "open must be true or false"}), 400
 
-    bus = ROBOT.bus1 if arm == "left" else ROBOT.bus2
     motors = ROBOT.left_arm_motors if arm == "left" else ROBOT.right_arm_motors
     gripper_name = next(name for name in motors if name.endswith("_gripper"))
 
@@ -1034,10 +1032,10 @@ def poses_replay(name):
             if not isinstance(values, dict) or set(values) != set(names):
                 raise ValueError(f"pose has invalid {arm} joints")
             validated[arm] = {k: float(v) for k, v in values.items()}
-            for name, value in validated[arm].items():
-                lo, hi = (0, 100) if name.endswith("_gripper") else (-98, 98)
+            for joint, value in validated[arm].items():
+                lo, hi = (0, 100) if joint.endswith("_gripper") else (-98, 98)
                 if not math.isfinite(value) or not lo <= value <= hi:
-                    raise ValueError(f"{name} outside {lo}..{hi}")
+                    raise ValueError(f"{joint} outside {lo}..{hi}")
     except (TypeError, ValueError) as e:
         return jsonify({"error": str(e)}), 400
     if not ARM_LOCK.acquire(blocking=False):
