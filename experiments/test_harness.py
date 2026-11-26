@@ -1595,6 +1595,20 @@ def test_pear_bridge_offline():
     good.append(check("pear follow unsupported",
                       follow["status"], "unsupported"))
 
+    # Negation must never be inverted into the opposite motion.
+    for text in ("不要前进", "别左转", "请不要停下", "别跟着我"):
+        step = pp.parse_plan(text)["steps"][0]
+        good.append(check(f"pear negation refused: {text}",
+                          step["status"], "unsupported"))
+        good.append(check(f"pear negation reason: {text}",
+                          "否定" in step.get("reason", ""), True))
+    for text in ("别动", "不要动"):
+        step = pp.parse_plan(text)["steps"][0]
+        good.append(check(f"pear exact stop kept: {text}",
+                          step.get("intent"), "stop"))
+    back2 = pp.parse_plan("退后30厘米")["steps"][0]
+    good.append(check("pear 退后 parses backwards", back2["forward_m"], -0.3))
+
     prose = pp.parse_plan("先向前走0.5米，然后右转45度，最后停下。")
     good.append(check("pear prose three steps", len(prose["steps"]), 3))
     good.append(check("pear prose forward", prose["steps"][0]["forward_m"], 0.5))

@@ -20,7 +20,9 @@ executable:
   HTTP control surface on XLeRobot 0.3.0, follow needs a separate tracker).
 
 Anything without an explicit amount (``"前进"`` with no distance) becomes
-``needs_amount`` so a runner can ask the operator instead of guessing.
+``needs_amount`` so a runner can ask the operator instead of guessing.  A
+negated instruction (``"不要前进"``, ``"请不要停下"``) is never inverted into
+the opposite action: it is marked unsupported.
 """
 from __future__ import annotations
 
@@ -52,6 +54,12 @@ _META_WORDS = ("当然", "以下是", "下面是", "希望", "随时", "请问",
                "如果需要", "进一步的帮助")
 _FILLER = {"谢谢", "感谢", "完毕", "完成", "结束", "你好"}
 
+# A negated instruction must never be turned into the opposite action.  Exact
+# stop phrases ("别动", "不要动") are still stops; anything else containing a
+# negation is refused rather than guessed.
+_STOP_EXACT_RE = re.compile(r"^(?:别动|不要动|停下|停下来|停止|停住)$")
+_NEG_RE = re.compile(r"(不要|禁止|不能|不可以|无需|不用|别)")
+
 _PREFIX_RE = re.compile(
     r"^\s*(?:[-*•·]|\(?\d+[.、)）]|第[零一二两三四五六七八九十百\d]+步)\s*")
 _LEAD_RE = re.compile(
@@ -63,7 +71,7 @@ _TURN_RE = re.compile(
     r"(向左|往左|左|向右|往右|右)\s*转\s*(?:向|到)?\s*" + _NUM_CAPTURE
     + r"?\s*(?:度|°|deg)?")
 _MOVE_RE = re.compile(
-    r"(前进|向前(?:走|移动)?|往前走|后退|向后(?:退|移动)?|往后退?)"
+    r"(前进|向前(?:走|移动)?|往前走|后退|退后|向后(?:退|移动)?|往后退?)"
     r"\s*(?:走|移动|大约|约|了)?\s*" + _NUM_CAPTURE
     + r"?\s*(米|m|厘米|cm|公分|毫米|mm)?", re.I)
 
@@ -132,7 +140,8 @@ def _move_step(text):
     match = _MOVE_RE.search(text)
     if match:
         amount = cn_number(match.group(2)) if match.group(2) else None
-        backwards = ("后退" in match.group(1) or "向后" in match.group(1)
+        backwards = ("后退" in match.group(1) or "退后" in match.group(1)
+                     or "向后" in match.group(1)
                      or "往后退" in match.group(1))
         unit = (match.group(3) or "米").lower()
         step = {"action": "move", "forward_m": None, "turn_deg": 0.0,
@@ -157,6 +166,13 @@ def classify(fragment):
     text = _clean(fragment)
     if not text or text in _FILLER or _is_meta(text):
         return None
+
+    if _STOP_EXACT_RE.match(text):
+        return {"action": "command", "intent": "stop", "status": "executable"}
+
+    if _NEG_RE.search(text) and _has_action(text):
+        return {"action": "unsupported", "status": "unsupported",
+                "reason": "否定指令，已拒绝自动执行"}
 
     if any(word in text for word in _STOP_WORDS) and len(text) <= 8:
         return {"action": "command", "intent": "stop", "status": "executable"}

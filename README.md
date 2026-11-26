@@ -2,6 +2,9 @@
 
 Working repository for the 智能养老服务领域轮式机器人关键技术攻关 project.
 
+**Project status & roadmap:** [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
+— what is verified, what is blocked, and the current risk register.
+
 ## Hardware
 
 - XLeRobot 0.4.0, two-wheel differential base (5-inch wheels)
@@ -64,6 +67,21 @@ pulled back to the closest distance that keeps the full body in frame) without
 losing metric accuracy. The page is also in the desktop application menu as
 **XLeRobot 固定健康站**, which opens the web station in the browser.
 
+With aligned depth, every capture also runs a dense 3D pass: the floor plane is
+fitted, the person's body cloud is segmented, 2D joints are lifted to 3D, and
+the session gains `metrics_3d` (gait speed, step/stride, support width, foot
+clearance, double support, CoM sway, trunk lean, symmetry) plus a transparent
+0–100 **fall-risk screening index**. That index is a trend reference, **not a
+medical diagnosis**. Each session stores one downsampled reference cloud
+(`cloud_<ts>.ply`) and one 3D overlay (`pose3d_<ts>.png`); full frame sequences
+are never persisted.
+
+The same page has a **实时 3D 点云** card: it streams a ≤6000-point, current-frame
+cloud at ~5 fps from `/api/cloud/live` and draws it with a dependency-free WebGL
+canvas (orbit, zoom, floor grid). It is display-only — gait metrics come from a
+completed capture — and shows a warning when head/base following is on because
+the ground plane is only valid while the camera is static.
+
 ## Chat LLM
 
 `scripts/env.sh` loads `~/.config/xlerobot/llm.env` if present (chmod 600).
@@ -112,9 +130,37 @@ while it speaks.
 
 Details: `docs/setup.md` sections 26–29.
 
+## PEAR task planner (planning only)
+
+`scripts/pear_plan.py` sends one short Chinese task sentence to the public PEAR
+Gradio demo and parses the returned step list into a whitelist of actions. It is
+a **planner, not a controller**: in this phase it never calls `robot_api`.
+
+```bash
+# Live call (reads pear.base_url from config.yaml)
+.venv/bin/python scripts/pear_plan.py "任务：前进1米，然后左转90度，再停下。请输出分步动作指令。"
+
+# Parse a saved reply offline (no network)
+.venv/bin/python scripts/pear_plan.py --file /tmp/pear_reply.txt --json
+
+# Exit code 3 if any step is unsupported, missing an amount, or out of range
+.venv/bin/python scripts/pear_plan.py --file /tmp/pear_reply.txt --strict
+```
+
+Only base `move` (`forward_m`, `turn_deg`) and `command`
+(stop/come/look/report) are marked executable. Arm manipulation, follow mode,
+unknown text and negated instructions (`不要前进`) are refused. Missing
+distances/angles become `needs_amount`; ±2 m / ±180° are the hard limits. The
+Gradio domain is temporary — update `pear.base_url` when the demo restarts, and
+never send health or identity data through it. See `docs/plan_pear_bridge.md`.
+
 ## Quick checks
 
 ```bash
+# One-command offline gate: compile everything + hermetic harness (no robot,
+# camera, network or LLM). Run this before every commit.
+./scripts/check.sh
+
 # D455 (USB3, ~30 Hz color + depth)
 .venv/bin/python scripts/test_d455.py
 
@@ -170,5 +216,17 @@ ros2 launch realsense2_camera rs_launch.py \
   normalized joint reads, and the lifted-wheel speed test. Values/commands are
   equivalent to 0.6.1. On-ground odometry and a 10-minute teleop are still pending;
   keep 0.6.1 as the main environment until then.
+- **3D vs. 2D hardware validation (P6) is still pending.** The dense-3D gait
+  metrics and fall-risk screening index are validated only against synthetic
+  scenes and the offline harness. One real walk must be captured with the head
+  and base static to compare 3D/2D step length and check the floor fit.
+- **Left wrist camera is currently unavailable** (`VIDIOC_REQBUFS errno=19` on
+  its `by-path` node). The head D455 and the right wrist camera are unaffected;
+  reseat the USB cable / try another port and re-confirm the `by-path` name.
+- **PEAR's `*.gradio.live` domain is temporary.** As of 2026-11-26 the configured
+  demo returns HTTP 404. The client fails closed with a Chinese error and exit
+  code 1; update `pear.base_url` when a new URL is published. Do not send health,
+  identity or other private data through this third-party service.
 
-See `docs/setup.md` for details.
+See `docs/setup.md` for details, and `docs/PROJECT_STATUS.md` for the verified vs.
+unverified boundary and the current risk register.
