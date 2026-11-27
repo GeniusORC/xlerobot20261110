@@ -560,7 +560,7 @@ def api_track_status():
 def api_track_set():
     """Start/stop face head-tracking.
 
-    Body: {"on": true, "mode": "head"|"follow", "standoff": 1.0}.
+    Body: {"on": true, "mode": "head"|"follow", "standoff": 0.5}.
     "head" only moves the pan/tilt servos; "follow" also lets the base trail
     the person. A voice "停下" still revokes base follow inside robot_api.
     """
