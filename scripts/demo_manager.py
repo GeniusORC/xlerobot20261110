@@ -13,6 +13,7 @@ import threading
 import time
 
 from config_loader import CFG, project_path
+import track_manager
 
 ROOT = Path(__file__).resolve().parent.parent
 RUN = ROOT / "data" / "run"
@@ -117,6 +118,13 @@ def supervise():
                                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                 start_new_session=True)
                         children[name] = proc
+                        if name == "head_track":
+                            # Let track_manager see and control this process,
+                            # so the UI cannot spawn a duplicate tracker.
+                            try:
+                                track_manager.adopt(proc.pid, "follow")
+                            except (OSError, ValueError) as e:
+                                log.warning("could not register head_track: %s", e)
                         reader = threading.Thread(target=drain, args=(proc, logs[name]), daemon=True)
                         reader.start()
                         readers.append(reader)

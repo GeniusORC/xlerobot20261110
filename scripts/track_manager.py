@@ -108,6 +108,22 @@ def _clear_state():
     TELEMETRY_FILE.unlink(missing_ok=True)
 
 
+def adopt(pid, mode="follow"):
+    """Record a tracker started by another supervisor (``demo_manager``).
+
+    ``FOLLOW=1`` makes the supervisor launch ``head_track.py --follow`` at
+    boot.  Writing the same PID/mode files that ``start()`` owns keeps the web
+    readout truthful and, more importantly, lets a later ``start()``/``stop()``
+    find that process instead of spawning a second tracker that would fight
+    over the head servos.
+    """
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}")
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    PID_FILE.write_text(str(int(pid)))
+    MODE_FILE.write_text(mode)
+
+
 def write_telemetry(data: dict):
     """Best-effort snapshot the running tracker publishes for the web readout.
 

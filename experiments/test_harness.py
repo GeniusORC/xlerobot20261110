@@ -207,6 +207,21 @@ def test_track_manager_state():
         ok, payload = track_manager.stop()
         good.append(check("stop idle ok", ok, True))
 
+        # A tracker started by demo_manager (FOLLOW=1) is adopted into the
+        # same PID/mode files, so start()/stop() find it instead of spawning
+        # a second process.
+        track_manager.adopt(4242, "follow")
+        good.append(check("adopt records pid", track_manager._read_pid(), 4242))
+        good.append(check("adopt records mode",
+                          track_manager.MODE_FILE.read_text().strip(), "follow"))
+        rejected = False
+        try:
+            track_manager.adopt(4242, "bogus")
+        except ValueError:
+            rejected = True
+        good.append(check("adopt rejects bad mode", rejected, True))
+        track_manager._clear_state()
+
         # Telemetry: written snapshots are read back, staleness is enforced,
         # and stop clears the file.
         track_manager.write_telemetry({"mode": "head", "distance_m": 1.23,
