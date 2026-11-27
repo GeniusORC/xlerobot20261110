@@ -183,9 +183,10 @@ class Follower:
       ``NO_FORWARD_M``, and backs off after ``BACKOFF_S`` spent closer than
       ``BACKOFF_M`` (a person leaning in is not a reason to reverse, but being
       walked into is).
-    * **head pan** sets turning, and only after the head has used
-      ``PAN_SOFT`` of its travel.  The head therefore keeps the face centred
-      for small movements and the base only turns when it runs out of neck.
+    * **head pan** sets turning: the base turns to drive the head pan back to
+      centre, so the head stays straight and the body carries the turn.  A
+      small deadband (``PAN_DEAD``) keeps a centred face from jittering the
+      base.
 
     All motion goes through the 0.6 s velocity lease, and only while
     robot_api's follow latch is on, so a voice "停下" is respected: the latch
@@ -199,10 +200,10 @@ class Follower:
     BACKOFF_M = 0.55        # closer than this for BACKOFF_S -> reverse
     BACKOFF_S = 0.6
     JUMP_M = 0.70           # depth jump this large is a new surface
-    PAN_SOFT = 42.0         # start turning the base beyond this head pan
+    PAN_DEAD = 6.0          # keep the head within this many degrees of centre
     MAX_TURN = 12.0         # deg/s
     K_DIST = 0.35
-    K_TURN = 0.55
+    K_TURN = 0.8
 
     def __init__(self, standoff=1.0):
         self.standoff = float(standoff)
@@ -313,13 +314,12 @@ class Follower:
         # turning the base on it would spin the robot around the room.
         theta = 0.0
         if seen:
-            excess = 0.0
-            if pan > self.PAN_SOFT:
-                excess = pan - self.PAN_SOFT
-            elif pan < -self.PAN_SOFT:
-                excess = pan + self.PAN_SOFT
-            theta = float(np.clip(-self.K_TURN * excess,
-                                  -self.MAX_TURN, self.MAX_TURN))
+            # Keep the body aligned with the person: null the head pan so the
+            # head stays straight and the base carries the turn.
+            if abs(pan) > self.PAN_DEAD:
+                excess = pan - np.sign(pan) * self.PAN_DEAD
+                theta = float(np.clip(-self.K_TURN * excess,
+                                      -self.MAX_TURN, self.MAX_TURN))
 
         if self._post("/velocity", {"x": x, "theta": theta}) is None:
             # 409 = a stop revoked follow; latch() would also see it.

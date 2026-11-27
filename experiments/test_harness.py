@@ -1765,6 +1765,58 @@ def test_preflight_guards():
     return all(good)
 
 
+def test_head_follow_alignment():
+    """The follow controller turns the body to keep the head straight.
+
+    Offline: no robot, no network. ``_post`` is replaced with a recorder so
+    the test checks the sign, deadband and rate limit of the base turn.
+    """
+    import head_track
+
+    class Recorder(head_track.Follower):
+        def __init__(self):
+            super().__init__(standoff=1.0)
+            self.cmds = []
+            self.on = True
+
+        def _post(self, path, payload, timeout=0.8):
+            self.cmds.append((path, payload))
+            return {"ok": True}
+
+    f = Recorder()
+    good = []
+    f.update(1.0, 0.0, seen=True)
+    good.append(check("follow centred no turn", f.cmds[-1][1]["theta"], 0.0))
+
+    # Head turned right (pan > 0) -> base turns right (theta < 0).
+    f.update(1.0, 20.0, seen=True)
+    good.append(check("follow right pan turns right",
+                      f.cmds[-1][1]["theta"] < 0, True))
+    # Head turned left -> base turns left (theta > 0).
+    f.update(1.0, -20.0, seen=True)
+    good.append(check("follow left pan turns left",
+                      f.cmds[-1][1]["theta"] > 0, True))
+    # Inside the deadband the base must not jitter.
+    f.update(1.0, 4.0, seen=True)
+    good.append(check("follow deadband no turn", f.cmds[-1][1]["theta"], 0.0))
+    # No face: never spin the base on a search position.
+    f.update(None, 40.0, seen=False)
+    good.append(check("follow unseen no turn", f.cmds[-1][1]["theta"], 0.0))
+    # Large offset is rate-limited.
+    f.update(1.0, 98.0, seen=True)
+    good.append(check("follow turn capped",
+                      abs(f.cmds[-1][1]["theta"]) <= head_track.Follower.MAX_TURN,
+                      True))
+    # Forward distance control still works (too close -> no forward).
+    close = Recorder()
+    close.update(0.5, 0.0, seen=True)
+    good.append(check("follow too close no forward", close.cmds[-1][1]["x"], 0.0))
+    far = Recorder()
+    far.update(2.0, 0.0, seen=True)
+    good.append(check("follow far drives forward", far.cmds[-1][1]["x"] > 0, True))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -1778,7 +1830,8 @@ def main():
                test_health_store_3d(),
                test_health_live_cloud(),
                test_pear_bridge_offline(),
-               test_preflight_guards()]
+               test_preflight_guards(),
+               test_head_follow_alignment()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 
