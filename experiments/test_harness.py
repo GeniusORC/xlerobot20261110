@@ -1789,8 +1789,8 @@ def test_head_follow_alignment():
     import head_track
 
     class Recorder(head_track.Follower):
-        def __init__(self):
-            super().__init__(standoff=1.0)
+        def __init__(self, standoff=0.5):
+            super().__init__(standoff=standoff)
             self.cmds = []
             self.on = True
 
@@ -1800,35 +1800,42 @@ def test_head_follow_alignment():
 
     f = Recorder()
     good = []
-    f.update(1.0, 0.0, seen=True)
+    f.update(0.5, 0.0, seen=True)
     good.append(check("follow centred no turn", f.cmds[-1][1]["theta"], 0.0))
 
     # Head turned right (pan > 0) -> base turns right (theta < 0).
-    f.update(1.0, 20.0, seen=True)
+    f.update(0.5, 20.0, seen=True)
     good.append(check("follow right pan turns right",
                       f.cmds[-1][1]["theta"] < 0, True))
     # Head turned left -> base turns left (theta > 0).
-    f.update(1.0, -20.0, seen=True)
+    f.update(0.5, -20.0, seen=True)
     good.append(check("follow left pan turns left",
                       f.cmds[-1][1]["theta"] > 0, True))
     # Inside the deadband the base must not jitter.
-    f.update(1.0, 4.0, seen=True)
+    f.update(0.5, 4.0, seen=True)
     good.append(check("follow deadband no turn", f.cmds[-1][1]["theta"], 0.0))
     # No face: never spin the base on a search position.
     f.update(None, 40.0, seen=False)
     good.append(check("follow unseen no turn", f.cmds[-1][1]["theta"], 0.0))
     # Large offset is rate-limited.
-    f.update(1.0, 98.0, seen=True)
+    f.update(0.5, 98.0, seen=True)
     good.append(check("follow turn capped",
                       abs(f.cmds[-1][1]["theta"]) <= head_track.Follower.MAX_TURN,
                       True))
+    # At 0.5 m standoff the safety floor must let the base close in.
+    good.append(check("follow 0.5 m safety floor",
+                      head_track.Follower.NO_FORWARD_M < 0.5, True))
     # Forward distance control still works (too close -> no forward).
     close = Recorder()
-    close.update(0.5, 0.0, seen=True)
+    close.update(0.42, 0.0, seen=True)
     good.append(check("follow too close no forward", close.cmds[-1][1]["x"], 0.0))
     far = Recorder()
     far.update(2.0, 0.0, seen=True)
     good.append(check("follow far drives forward", far.cmds[-1][1]["x"] > 0, True))
+    # The tracker must launch at the calibrated eye-level tilt, not at floor.
+    good.append(check("eye-level tilt from config",
+                      head_track.EYE_TILT,
+                      float(head_track.CFG["robot"]["head_eye_tilt"])))
     return all(good)
 
 

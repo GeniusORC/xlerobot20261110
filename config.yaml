@@ -5,8 +5,10 @@
 robot:
   wheel_radius_m: 0.0635       # 5-inch wheels; default upstream 0.05 is wrong
   wheelbase_m: 0.414           # measured 2026-11-10 by 80° turn test (true ~0.41–0.42 m)
-  follow_standoff_m: 1.0       # target person distance in follow mode
+  follow_standoff_m: 0.5       # target person distance in follow mode
   head_eye_tilt: -63.6         # normalized tilt at eye level (measured 2026-11-16)
+  head_camera_height_m: 1.05   # D455 optical centre height on this build
+  person_height_m: 1.72        # default tracked person height (operator-set)
   invert_linear: true          # this build drives backward for positive x; patch inverts only x
 
 cameras:

@@ -282,6 +282,8 @@ def _apply_velocity():
         return False
     if not FOLLOW["on"] or STOP_EVENT.is_set() or time.time() > VEL["lease"]:
         VEL["lease"] = 0.0
+        if get_state().get("x_vel") or get_state().get("theta_vel"):
+            set_state(x_vel=0.0, theta_vel=0.0)
         try:
             ROBOT.stop_base()
         except Exception:
@@ -289,9 +291,13 @@ def _apply_velocity():
         return False
     try:
         _rmw(ROBOT.send_action, {"x.vel": VEL["x"], "theta.vel": VEL["theta"]})
+        # Mirror the commanded velocities into /status so the voice side and
+        # the web UI can verify the follow cascade is actually driving.
+        set_state(x_vel=float(VEL["x"]), theta_vel=float(VEL["theta"]))
         return True
     except Exception:
         VEL["lease"] = 0.0
+        set_state(x_vel=0.0, theta_vel=0.0)
         return False
 
 

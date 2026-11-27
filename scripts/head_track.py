@@ -44,6 +44,12 @@ KP = (34.0, 45.0)
 DEAD = 0.06          # ignore offsets smaller than 6% of the image
 MAX_STEP = (9.0, 6.0)
 CMD_GAP = 0.18       # servos need time to move before we judge again
+# Calibrated eye-level tilt (same value robot_api's reset uses). The servo
+# midpoint stares at the floor on this build, so head-track must aim the head
+# here at launch instead of treating whatever pose it inherited as "forward".
+EYE_TILT = float(CFG["robot"]["head_eye_tilt"])
+CAMERA_HEIGHT_M = float(CFG["robot"].get("head_camera_height_m", 1.05))
+PERSON_HEIGHT_M = float(CFG["robot"].get("person_height_m", 1.72))
 
 # The Haar cascade fires on desk clutter (a phone, a white box) often enough
 # that the tilt loop once walked the head down until the camera was staring at
@@ -195,14 +201,16 @@ class Follower:
 
     MAX_FWD = 0.26          # m/s toward the person
     MAX_BACK = 0.16         # m/s away from the person
-    DEADBAND = 0.15         # m
-    NO_FORWARD_M = 0.85     # never drive forward closer than this
-    BACKOFF_M = 0.55        # closer than this for BACKOFF_S -> reverse
+    DEADBAND = 0.10         # m
+    # The standoff is 0.5 m (operator-set). Leave a small safety margin so the
+    # base stops advancing before touching the person rather than at 0.85 m.
+    NO_FORWARD_M = 0.45     # never drive forward closer than this
+    BACKOFF_M = 0.40        # closer than this for BACKOFF_S -> reverse
     BACKOFF_S = 0.6
     JUMP_M = 0.70           # depth jump this large is a new surface
     PAN_DEAD = 6.0          # keep the head within this many degrees of centre
     MAX_TURN = 12.0         # deg/s
-    K_DIST = 0.35
+    K_DIST = 0.45
     K_TURN = 0.8
 
     def __init__(self, standoff=1.0):
@@ -350,11 +358,26 @@ def main():
     ap.add_argument("--follow", action="store_true",
                     help="let the base follow the person, holding --standoff")
     ap.add_argument("--standoff", type=float, default=CFG["robot"]["follow_standoff_m"],
-                    help="metres to hold from the person's face (default 1.0)")
+                    help="metres to hold from the person (default from config.yaml)")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
     head = Head()
+    head.sync()
+    # Ramp to the calibrated eye-level pose before tracking starts. The
+    # inherited tilt often points at the floor; then the cascade never sees a
+    # face and the base cannot follow. Absolute /head steps are clamped to
+    # MAX_STEP per request, so approach it over a few round trips.
+    for _ in range(12):
+        if not head.sync():
+            break
+        dtilt = float(np.clip(EYE_TILT - head.tilt, -MAX_STEP[1], MAX_STEP[1]))
+        if abs(dtilt) < 0.6:
+            break
+        if not head.post({"dtilt": dtilt}):
+            break
+        head.tilt += dtilt
+        time.sleep(0.12)
     head.sync()
     head.rest_pan = head.pan          # launch pose = where idle returns to
     head.rest_tilt = head.tilt
