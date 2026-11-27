@@ -1836,6 +1836,18 @@ def test_head_follow_alignment():
     good.append(check("eye-level tilt from config",
                       head_track.EYE_TILT,
                       float(head_track.CFG["robot"]["head_eye_tilt"])))
+    # While the body is turning hard toward the person, forward motion must be
+    # suppressed (turn-in-place, human-like behaviour).
+    turning = Recorder()
+    turning.update(2.0, 30.0, seen=True)   # far, but big head-pan error
+    good.append(check("follow no forward while turning",
+                      turning.cmds[-1][1]["x"], 0.0))
+    good.append(check("follow still turns while gating",
+                      turning.cmds[-1][1]["theta"] != 0.0, True))
+    aligned = Recorder()
+    aligned.update(2.0, 0.0, seen=True)    # far and centred: must advance
+    good.append(check("follow advances once aligned",
+                      aligned.cmds[-1][1]["x"] > 0, True))
     return all(good)
 
 

@@ -210,6 +210,7 @@ class Follower:
     JUMP_M = 0.70           # depth jump this large is a new surface
     PAN_DEAD = 6.0          # keep the head within this many degrees of centre
     MAX_TURN = 12.0         # deg/s
+    TURN_GATE = 4.0         # deg/s: don't drive forward while turning harder
     K_DIST = 0.45
     K_TURN = 0.8
 
@@ -298,6 +299,20 @@ class Follower:
             return (0.0, 0.0)
         now = time.time()
         d = self._filter(dist)
+
+        # Cascade: head pan positive = head turned right, theta positive = left.
+        # Only turn while the person is actually in view: when the head is
+        # sweeping to find them, pan is a search position, not an error, and
+        # turning the base on it would spin the robot around the room.
+        theta = 0.0
+        if seen:
+            # Keep the body aligned with the person: null the head pan so the
+            # head stays straight and the base carries the turn.
+            if abs(pan) > self.PAN_DEAD:
+                excess = pan - np.sign(pan) * self.PAN_DEAD
+                theta = float(np.clip(-self.K_TURN * excess,
+                                      -self.MAX_TURN, self.MAX_TURN))
+
         if d is None:
             # Person lost: hold still rather than creep forward blind.
             x = 0.0
@@ -315,19 +330,12 @@ class Follower:
                 x = float(np.clip(err * self.K_DIST, -self.MAX_BACK, self.MAX_FWD))
                 if x > 0 and d < self.NO_FORWARD_M:
                     x = 0.0
-
-        # Cascade: head pan positive = head turned right, theta positive = left.
-        # Only turn while the person is actually in view: when the head is
-        # sweeping to find them, pan is a search position, not an error, and
-        # turning the base on it would spin the robot around the room.
-        theta = 0.0
-        if seen:
-            # Keep the body aligned with the person: null the head pan so the
-            # head stays straight and the base carries the turn.
-            if abs(pan) > self.PAN_DEAD:
-                excess = pan - np.sign(pan) * self.PAN_DEAD
-                theta = float(np.clip(-self.K_TURN * excess,
-                                      -self.MAX_TURN, self.MAX_TURN))
+        # Turn-in-place first, like a person would: driving forward while the
+        # body is still rotating hard makes a wide arc and overshoots the
+        # target. Reversing stays allowed so a too-close person is never
+        # approached even mid-turn.
+        if x > 0 and abs(theta) >= self.TURN_GATE:
+            x = 0.0
 
         if self._post("/velocity", {"x": x, "theta": theta}) is None:
             # 409 = a stop revoked follow; latch() would also see it.
