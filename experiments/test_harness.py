@@ -1851,6 +1851,66 @@ def test_head_follow_alignment():
     return all(good)
 
 
+def test_person_tracker_pose_mapping():
+    """The pose-based follow tracker maps body landmarks like the Haar box.
+
+    Offline: no camera, no network, no landmarker. We feed synthetic landmark
+    objects straight into the pure mapping function and check the contract that
+    head_track consumes (present + face.{x,y,w,h,distance_m} centre semantics).
+    """
+    import person_track as pt
+    import numpy as np
+
+    class LM:
+        def __init__(self, x, y, vis=0.99):
+            self.x, self.y, self.visibility = x, y, vis
+
+    W, H = 640, 480
+    # A centred standing person: shoulders 11/12, hips 23/24, nose 0.
+    lms = [LM(0.0, 0.0)] * 33
+    lms[0] = LM(0.50, 0.20)
+    lms[11] = LM(0.45, 0.30)
+    lms[12] = LM(0.55, 0.30)
+    lms[23] = LM(0.46, 0.60)
+    lms[24] = LM(0.54, 0.60)
+
+    out = pt.map_landmarks(lms, None, W, H)
+    good = []
+    good.append(check("pose maps present", out["present"], True))
+    good.append(check("pose detector tag", out["detector"], "pose"))
+    f = out["face"]
+    # The box centre must land on the torso centre within a couple of pixels.
+    cx = f["x"] + f["w"] / 2.0
+    cy = f["y"] + f["h"] / 2.0
+    torso_cx = (0.45 + 0.55 + 0.46 + 0.54) / 4.0 * W
+    torso_cy = (0.30 + 0.30 + 0.60 + 0.60) / 4.0 * H
+    good.append(check("pose box centred on torso x", abs(cx - torso_cx) <= 2, True))
+    good.append(check("pose box centred on torso y", abs(cy - torso_cy) <= 2, True))
+    good.append(check("pose no depth -> None distance", f["distance_m"], None))
+
+    # Depth present at the torso centre yields a finite metric distance.
+    depth = np.full((H, W), 1.25, dtype=np.float32)
+    out2 = pt.map_landmarks(lms, depth, W, H)
+    good.append(check("pose torso depth read",
+                      out2["face"]["distance_m"] is not None
+                      and abs(out2["face"]["distance_m"] - 1.25) < 0.05, True))
+
+    # All landmarks invisible -> treated as not present, never a fake person.
+    hidden = [LM(0.5, 0.5, vis=0.0)] * 33
+    out3 = pt.map_landmarks(hidden, None, W, H)
+    good.append(check("pose invisible -> absent", out3["present"], False))
+
+    # Upper-body only (shoulders + nose, no hips) must still track: this is the
+    # close-range 0.5 m case where legs leave the frame.
+    upper = [LM(0.0, 0.0, vis=0.0)] * 33
+    upper[0] = LM(0.50, 0.25)
+    upper[11] = LM(0.45, 0.35)
+    upper[12] = LM(0.55, 0.35)
+    out4 = pt.map_landmarks(upper, None, W, H)
+    good.append(check("pose upper-body still present", out4["present"], True))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -1865,7 +1925,8 @@ def main():
                test_health_live_cloud(),
                test_pear_bridge_offline(),
                test_preflight_guards(),
-               test_head_follow_alignment()]
+               test_head_follow_alignment(),
+               test_person_tracker_pose_mapping()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

@@ -33,7 +33,7 @@ from config_loader import service_url, CFG
 
 import face_client as face
 import track_manager
-import vision_context as v
+import person_track as v
 
 ROBOT_API = service_url("robot_api")
 
@@ -361,8 +361,8 @@ def main():
     ap.add_argument("--no-face", action="store_true",
                     help="do not drive the laptop face display")
     ap.add_argument("--hz", type=float, default=8.0)
-    ap.add_argument("--search-after", type=float, default=5.0,
-                    help="seconds without a face before sweeping to look for one")
+    ap.add_argument("--search-after", type=float, default=1.2,
+                    help="seconds without a person before sweeping to look for one")
     ap.add_argument("--follow", action="store_true",
                     help="let the base follow the person, holding --standoff")
     ap.add_argument("--standoff", type=float, default=CFG["robot"]["follow_standoff_m"],
@@ -394,6 +394,7 @@ def main():
         follower.enable()
     last_seen = time.time()
     last_smile = None
+    last_bearing = 0.0        # head pan the last time a person was visible
     search_at = 0.0
     search_dir = 1.0
     last_sync = 0.0
@@ -426,6 +427,7 @@ def main():
                 u = f["x"] + f["w"] / 2.0
                 cy = f["y"] + f["h"] / 2.0
                 dist = f.get("distance_m")
+                last_bearing = float(head.pan)
                 head.step(u, cy, s["width"], s["height"])
                 if not args.no_face:
                     smiling = bool(s.get("smiling"))
@@ -434,23 +436,30 @@ def main():
                         face.emotion("happy" if smiling else "listening",
                                      hold=4 if smiling else 3)
                 if args.verbose:
-                    print(f"face at ({u:.0f},{cy:.0f}) d={dist}m "
+                    print(f"person at ({u:.0f},{cy:.0f}) d={dist}m "
                           f"pan={head.pan:+.1f} tilt={head.tilt:+.1f}", flush=True)
             else:
                 if not args.no_face and last_smile is not None:
                     last_smile = None
                     face.emotion("neutral", hold=2)
                 idle = time.time() - last_seen
-                if idle > args.search_after and time.time() - search_at > 0.8:
+                if idle > args.search_after and time.time() - search_at > 0.6:
                     search_at = time.time()
-                    payload = {"dpan": 7.0 * search_dir}
+                    # First steer back toward where the person was last seen;
+                    # only begin a full sweep once roughly centred on it.
+                    if abs(last_bearing - head.pan) > 6.0:
+                        dpan = float(np.clip(last_bearing - head.pan,
+                                             -9.0, 9.0))
+                    else:
+                        dpan = 7.0 * search_dir
+                    payload = {"dpan": dpan}
                     if head.rest_tilt is not None:
                         dtilt = float(np.clip(
                             (head.rest_tilt - head.tilt) * 0.5, -6.0, 6.0))
                         payload["dtilt"] = 0.0 if abs(dtilt) < 1.0 else dtilt
                     ok = head.post(payload)
                     if ok:
-                        head.pan += 7.0 * search_dir
+                        head.pan += payload["dpan"]
                         head.tilt += payload.get("dtilt", 0.0)
                     if abs(head.pan) > 60:
                         search_dir *= -1.0
