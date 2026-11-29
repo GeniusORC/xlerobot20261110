@@ -197,6 +197,54 @@ Both environments passed a powered `connect()/configure()/disconnect()` test:
 
 The only skipped step is the interactive calibration (and therefore position reads).
 
+### Servo limits and power guards (XLeRobot-Pro inspired)
+
+Upstream XLeRobot leaves every STS3215 at its factory maximum and
+`configure()` writes `Acceleration = 254` (the fastest ramp) to one bus. On a
+bus that carries an arm plus the head, that is enough to brown out the supply:
+the adapters stay enumerated, but every servo stops answering.
+
+`scripts/robot_api.py` now applies role-based limits on every connect
+(`scripts/motor_limits.py`), and `config.yaml` is the single place to change
+them:
+
+```yaml
+motors:
+  limits:
+    arm:   {torque: 450, acceleration: 40}
+    head:  {torque: 650, acceleration: 20}
+    wheel: {torque: 650, acceleration: 20}
+  wheel_max_raw_speed: 3000    # 4096 steps/rev; ~0.29 m/s
+```
+
+`Torque_Limit` is 0–1000 = 0.1 % of peak torque. The values come from
+XLeRobot-Pro's published table and are a **starting point, not a measurement
+on this build** — check `Present_Load` and `Present_Temperature` on the first
+real run.
+
+Two guards run alongside them:
+
+* `hardware_monitor()` polls `Present_Voltage` / `Present_Temperature` every
+  2 s and publishes the result on `GET /health/hardware` (also mirrored in
+  `/status`). Voltage < 9 V, a ~5 V rail, or ≥ 65 °C stops the base and
+  revokes follow with a message; 11 V / 60 °C is a "slow down" warning.
+  While the guard reports `stop`, `/velocity` and `/follow` return **409**, so
+  a client cannot re-lease motion during a fault.
+* `clamp_body_velocity()` scales `x` and `theta` together until both wheels
+  are under `wheel_max_raw_speed`, so a capped turn stays a turn.
+
+Verify after a power-on:
+
+```bash
+curl -s http://127.0.0.1:8090/health/hardware | python3 -m json.tool
+.venv-robot/bin/python scripts/bus_health.py --limits
+```
+
+`bus_health.py` is also the first thing to run when a bus looks dead: it
+reports which roles answer, the supply voltage per servo, and the limits that
+are actually in the firmware. See `docs/RUNBOOK_ONSITE.md` §0b for the
+power/rewiring checklist.
+
 ## 6. Calibration and teleop
 
 Run this in an interactive terminal; the robot must be free to move:

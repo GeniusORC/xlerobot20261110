@@ -1911,6 +1911,189 @@ def test_person_tracker_pose_mapping():
     return all(good)
 
 
+def test_motor_limits():
+    """Role limits, voltage/thermal guard and the wheel-speed clamp.
+
+    All pure: no bus is opened. A fake bus records exactly what would be
+    written so the Pro-style values are locked without hardware.
+    """
+    import motor_limits as ml
+
+    good = []
+    good.append(check("role arm", ml.role_of("left_arm_shoulder_pan"), "arm"))
+    good.append(check("role head", ml.role_of("head_motor_2"), "head"))
+    good.append(check("role wheel", ml.role_of("base_left_wheel"), "wheel"))
+    good.append(check("role unknown", ml.role_of("mystery"), None))
+
+    good.append(check("arm torque", ml.limits_for("right_arm_gripper")["Torque_Limit"], 450))
+    good.append(check("arm accel", ml.limits_for("right_arm_gripper")["Acceleration"], 40))
+    good.append(check("head torque", ml.limits_for("head_motor_1")["Torque_Limit"], 650))
+    good.append(check("wheel accel", ml.limits_for("base_right_wheel")["Acceleration"], 20))
+
+    # Present_Voltage: 12 V healthy, ~5 V means the wrong rail.
+    for volts, want in ((12.4, "ok"), (11.0, "ok"), (10.2, "low"),
+                        (8.5, "critical"), (5.0, "wrong_rail_5v"),
+                        (0.0, "unknown"), (None, "unknown")):
+        good.append(check(f"voltage {volts}", ml.classify_voltage(volts), want))
+    for temp, want in ((40, "ok"), (60, "warn"), (65, "stop"), (None, "unknown")):
+        good.append(check(f"temp {temp}", ml.thermal_state(temp), want))
+
+    good.append(check("guard healthy", ml.guard([12.2, 12.4], [40, 44])["action"], "ok"))
+    good.append(check("guard low voltage", ml.guard([10.4], [40])["action"], "slow"))
+    good.append(check("guard dead rail", ml.guard([8.0], [40])["action"], "stop"))
+    good.append(check("guard 5V rail", ml.guard([5.0], [40])["action"], "stop"))
+    good.append(check("guard hot", ml.guard([12.2], [66])["action"], "stop"))
+    good.append(check("guard empty", ml.guard([], [])["action"], "ok"))
+    good.append(check("guard reports min volts",
+                      ml.guard([11.4, 12.1], [40])["min_voltage_v"], 11.4))
+    good.append(check("guard reports worst voltage",
+                      ml.guard([12.2, 10.0], [40])["voltage_state"], "low"))
+    good.append(check("guard reports worst temp",
+                      ml.guard([12.2], [40, 66])["thermal_state"], "stop"))
+
+    # Wheel cap: the worst legal command (0.30 m/s + 25 deg/s) is over 3000 raw.
+    left, right = ml.wheel_raw_speeds(0.30, 25.0, 0.0635, 0.414)
+    good.append(check("raw speeds over cap", max(left, right) > 3000, True))
+    cx, ctheta = ml.clamp_body_velocity(0.30, 25.0, 0.0635, 0.414)
+    cl, cr = ml.wheel_raw_speeds(cx, ctheta, 0.0635, 0.414)
+    good.append(check("clamped under cap", max(cl, cr) <= 3000.001, True))
+    good.append(check("clamp keeps ratio",
+                      abs((ctheta / cx) - (25.0 / 0.30)) < 1e-6, True))
+    same = ml.clamp_body_velocity(0.10, 5.0, 0.0635, 0.414)
+    good.append(check("no clamp when slow", same, (0.10, 5.0)))
+    raised = False
+    try:
+        ml.clamp_body_velocity(0.1, 1.0, 0.0, 0.414)
+    except ValueError:
+        raised = True
+    good.append(check("clamp rejects bad radius", raised, True))
+
+    class FakeBus:
+        def __init__(self, motors, fail=()):
+            self.motors = {name: None for name in motors}
+            self.writes = []
+            self.fail = set(fail)
+
+        def write(self, reg, name, value, normalize=True):
+            if name in self.fail:
+                raise IOError("simulated bus error")
+            self.writes.append((reg, name, int(value), normalize))
+
+    class FakeRobot:
+        def __init__(self, bus1, bus2):
+            self.bus1, self.bus2 = bus1, bus2
+
+    b1 = FakeBus(["left_arm_shoulder_pan", "head_motor_1"])
+    b2 = FakeBus(["right_arm_shoulder_pan", "base_left_wheel"])
+    res = ml.apply_limits(FakeRobot(b1, b2))
+    good.append(check("limits applied to all roles", res["count"], 4))
+    good.append(check("limits no errors", res["errors"], []))
+    good.append(check("limits write raw units",
+                      all(w[3] is False for w in b1.writes + b2.writes), True))
+    good.append(check("head torque written",
+                      ("Torque_Limit", "head_motor_1", 650, False) in b1.writes, True))
+    good.append(check("wheel accel written",
+                      ("Acceleration", "base_left_wheel", 20, False) in b2.writes, True))
+
+    bad = FakeBus(["left_arm_shoulder_pan"], fail={"left_arm_shoulder_pan"})
+    res2 = ml.apply_limits(FakeRobot(bad, FakeBus([])))
+    good.append(check("limit failure reported", len(res2["errors"]), 2))
+    good.append(check("limit failure does not raise", res2["count"], 0))
+    return all(good)
+
+
+def test_bus_health():
+    """Bus diagnostics map answering IDs to roles, offline."""
+    import bus_health as bh
+
+    good = []
+    good.append(check("shared bus1 ids", sorted(bh.expected_ids("shared", 1)),
+                      list(range(1, 9))))
+    good.append(check("split bus1 ids", sorted(bh.expected_ids("split", 1)),
+                      list(range(1, 13))))
+    good.append(check("split bus2 ids", sorted(bh.expected_ids("split", 2)),
+                      [7, 8, 9, 10]))
+
+    roles = bh.roles_for_ids([1, 2, 7], "shared", 1)
+    good.append(check("roles left arm+head",
+                      [r["role"] for r in roles],
+                      ["left_arm", "left_arm", "head"]))
+
+    current = {1: set(range(1, 9)), 2: {1, 2, 3, 4, 5, 6, 9, 10}}
+    layout, _scores = bh.detect_layout(current)
+    good.append(check("detect current wiring", layout, "shared"))
+    split = {1: set(range(1, 13)), 2: {7, 8, 9, 10}}
+    good.append(check("detect split wiring", bh.detect_layout(split)[0], "split"))
+
+    rep = bh.summarise(current, "shared")
+    good.append(check("current wiring ok", rep["ok"], True))
+    good.append(check("current bus2 roles", rep["buses"][2]["present_roles"],
+                      ["right_arm", "wheels"]))
+    # The failure this robot hit: adapters alive, no servo answers.
+    dead = bh.summarise({1: set(), 2: set()}, "shared")
+    good.append(check("dead bus not ok", dead["ok"], False))
+    good.append(check("dead bus missing count", dead["missing_total"], 16))
+    # A half-dead bus: left arm answers, head does not.
+    half = bh.summarise({1: set(range(1, 7)), 2: {1, 2, 3, 4, 5, 6, 9, 10}},
+                        "shared")
+    good.append(check("missing head detected", half["buses"][1]["missing_ids"],
+                      [7, 8]))
+
+    original = bh.usb_serial
+    bh.usb_serial = lambda port: "TESTSERIAL"
+    try:
+        rules = bh.udev_rules({"/dev/ttyACM0": ["head"]})
+    finally:
+        bh.usb_serial = original
+    good.append(check("udev rule keyed on serial",
+                      'ATTRS{serial}=="TESTSERIAL"' in rules, True))
+    good.append(check("udev role symlink", 'SYMLINK+="xle_head"' in rules, True))
+    return all(good)
+
+
+def test_demo_record():
+    """The demonstration recorder writes a trainable, self-consistent episode."""
+    import demo_record as dr
+    import json
+
+    good = []
+    good.append(check("slug keeps chinese", dr.slugify("把杯子拿起来"), "把杯子拿起来"))
+    good.append(check("slug strips punctuation",
+                      dr.slugify("pick up / the cup!"), "pick-up-the-cup"))
+
+    good.append(check("flatten skips errors",
+                      dr.flatten_joints({"left": {"a": 1.0},
+                                         "right": {"error": "x"}}),
+                      {"left/a": 1.0}))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with dr.EpisodeWriter(tmp, "test task", fps=10, source="synthetic",
+                              stamp="20260101-000000") as writer:
+            for i in range(3):
+                writer.write_step(**dr.synthetic_step(i), t=100.0 + i)
+        result = dr.validate_episode(writer.path)
+        good.append(check("episode validates", result["ok"], True))
+        good.append(check("episode steps", result["steps"], 3))
+        good.append(check("episode frames", result["frames"], 3))
+        good.append(check("episode schema", result["meta"]["schema"], dr.SCHEMA))
+        good.append(check("episode task", result["meta"]["task"], "test task"))
+        good.append(check("episode joint order",
+                          len(result["meta"]["joint_order"]), 12))
+        good.append(check("frame file exists",
+                          (writer.path / "frames" / "000002.jpg").exists(), True))
+        rows = [json.loads(line) for line in
+                (writer.path / "steps.jsonl").read_text().splitlines()]
+        good.append(check("step timestamps kept", rows[1]["t"], 101.0))
+        good.append(check("base velocity recorded",
+                          "x_vel" in rows[0]["base"], True))
+
+        # A lost frame must be caught before training, not during it.
+        (writer.path / "frames" / "000001.jpg").unlink()
+        broken = dr.validate_episode(writer.path)
+        good.append(check("missing frame detected", broken["ok"], False))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -1926,7 +2109,10 @@ def main():
                test_pear_bridge_offline(),
                test_preflight_guards(),
                test_head_follow_alignment(),
-               test_person_tracker_pose_mapping()]
+               test_person_tracker_pose_mapping(),
+               test_motor_limits(),
+               test_bus_health(),
+               test_demo_record()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

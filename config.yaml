@@ -28,6 +28,17 @@ motors:
   port_bus2: "/dev/xlerobot_serial_a"   # right arm (IDs 1-6) + wheels (IDs 9-10)
   head_pan_id: 7
   head_tilt_id: 8
+  # Role-based firmware limits, applied by robot_api on every connect.
+  # Torque_Limit is 0-1000 = 0.1 % of peak torque; Acceleration is register 41
+  # (0-254, higher = snappier). Values follow XLeRobot-Pro's published table;
+  # they are a starting point, not a measurement on this build.
+  limits:
+    arm:   {torque: 450, acceleration: 40}
+    head:  {torque: 650, acceleration: 20}
+    wheel: {torque: 650, acceleration: 20}
+  # Software cap on wheel command speed in raw units (4096 steps/rev).
+  # 3000 ~= 264 deg/s ~= 0.29 m/s on the 0.0635 m wheels.
+  wheel_max_raw_speed: 3000
 
 services:
   robot_api:   "http://127.0.0.1:8090"

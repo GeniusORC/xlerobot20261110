@@ -13,6 +13,7 @@ Endpoints:
   POST /drive     {"x":m/s,"theta":deg/s,"duration":s}  bounded fine positioning
   POST /follow    {"on":true|false}  enable/revoke follow mode (required by /velocity)
   POST /velocity  {"x":..,"theta":..} short-lease continuous following
+  GET  /health/hardware              supply voltage, servo temperature, limits
   POST /estop                        stop the base and revoke follow
   POST /reset                        motion reset: stop, drop follow, head to eye level
   GET  /motors                       broadcast-ping both buses (ID -> model)
@@ -37,6 +38,7 @@ from flask import Flask, jsonify, request
 from lerobot_robot_xlerobot_2wheels import XLerobot2Wheels, XLerobot2WheelsConfig
 from config_loader import CFG, project_path, service_url
 from head_authority import HeadAuthority, KNOWN_OWNERS, OWNER_TELEOP
+import motor_limits
 
 app = Flask(__name__)
 STATE = {
@@ -99,6 +101,24 @@ VEL_LIMIT = (-0.22, 0.30)   # forward raised so a normal walk can be followed
 # driving after the user asked it to stop.
 FOLLOW = {"on": False, "seen": 0.0}
 
+# Live supply/thermal telemetry, refreshed by hardware_monitor().  Kept out of
+# STATE on purpose: a sensor poll every 2 s must not keep resetting
+# STATE["updated"], which other clients use as a freshness signal.
+HARDWARE = {
+    "ok": None,
+    "action": "unknown",
+    "reasons": [],
+    "min_voltage_v": None,
+    "max_temp_c": None,
+    "voltage_state": "unknown",
+    "thermal_state": "unknown",
+    "samples": {"voltage": 0, "temperature": 0},
+    "limits": None,
+    "errors": [],
+    "updated": 0.0,
+}
+HARDWARE_LOCK = threading.Lock()
+
 
 def set_state(**kwargs):
     with STATE_LOCK:
@@ -118,6 +138,17 @@ def connect_robot(cfg):
         builtins.input = lambda *a, **k: ""
         try:
             robot.connect(calibrate=False)
+            # Role-based torque/acceleration limits, as in XLeRobot-Pro.  The
+            # factory maximum lets all twelve arm servos pull peak current at
+            # once, which is what browns out this build's shared bus.
+            limits = motor_limits.apply_limits(robot)
+            with HARDWARE_LOCK:
+                HARDWARE["limits"] = limits
+                HARDWARE["errors"] = list(limits["errors"])
+            print(f"motor limits: {limits['count']} motors, "
+                  f"{len(limits['errors'])} errors", flush=True)
+            for err in limits["errors"]:
+                print(f"  limit not applied: {err}", flush=True)
             return robot
         except Exception as e:
             print(f"connect attempt {attempt + 1} failed: {type(e).__name__}: {e}")
@@ -301,10 +332,86 @@ def _apply_velocity():
         return False
 
 
+def _read_power(bus):
+    """Read Present_Voltage (0.1 V units) and Present_Temperature (°C)."""
+    names = list(bus.motors)
+    try:
+        volts = _rmw(bus.sync_read, "Present_Voltage", names, normalize=False)
+        temps = _rmw(bus.sync_read, "Present_Temperature", names, normalize=False)
+    except Exception:
+        # One silent servo fails the whole sync read.  Fall back to singles so
+        # a half-dead bus still reports the servos that do answer.
+        volts, temps = {}, {}
+        for name in names:
+            try:
+                volts[name] = _rmw(bus.read, "Present_Voltage", name,
+                                   normalize=False)
+            except Exception:
+                pass
+            try:
+                temps[name] = _rmw(bus.read, "Present_Temperature", name,
+                                   normalize=False)
+            except Exception:
+                pass
+    v = [float(x) * 0.1 for x in volts.values() if x is not None]
+    t = [float(x) for x in temps.values() if x is not None]
+    return v, t
+
+
+def hardware_monitor():
+    """Watch supply voltage and servo temperature, and cut motion if unsafe.
+
+    A brownout is silent at the USB layer: the adapters stay enumerated and
+    the servos simply stop answering.  Polling ``Present_Voltage`` is the only
+    early warning, so a sag now stops the base with a clear message instead of
+    losing the bus mid-follow.
+    """
+    while not SHUTDOWN:
+        time.sleep(2.0)
+        if ROBOT is None or not get_state().get("connected"):
+            continue
+        volts, temps, errors = [], [], []
+        for bus in (ROBOT.bus1, ROBOT.bus2):
+            try:
+                v, t = _read_power(bus)
+                volts += v
+                temps += t
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+        decision = motor_limits.guard(volts, temps)
+        if not volts and not temps:
+            # No reading is not "healthy": a dead bus must not look green.
+            decision.update(action="unknown", ok=False,
+                            reasons=["无法读取电压/温度"] + errors[:2])
+        else:
+            decision["ok"] = decision["action"] != "stop"
+        decision["errors"] = errors
+        decision["updated"] = time.time()
+        with HARDWARE_LOCK:
+            HARDWARE.update(decision)
+        if decision["action"] != "stop":
+            continue
+        moving = (FOLLOW["on"] or VEL["lease"]
+                  or get_state().get("x_vel") or get_state().get("theta_vel"))
+        if not moving:
+            continue
+        VEL["lease"] = 0.0
+        VEL["x"] = VEL["theta"] = 0.0
+        FOLLOW["on"] = False
+        try:
+            ROBOT.stop_base()
+        except Exception:
+            pass
+        set_state(follow=False, x_vel=0.0, theta_vel=0.0,
+                  message="供电或温度异常，已停止：" + "；".join(decision["reasons"]))
+
+
 def _drive(x: float, theta: float, duration: float):
     """Bounded fine positioning used by the health station auto-framing."""
     x = float(np.clip(x, -0.08, 0.08))
     theta = float(np.clip(theta, -25.0, 25.0))
+    x, theta = motor_limits.clamp_body_velocity(
+        x, theta, CFG["robot"]["wheel_radius_m"], CFG["robot"]["wheelbase_m"])
     duration = float(np.clip(duration, 0.05, 3.0))
     _move(x, theta, duration, "正在微调位置")
 
@@ -477,7 +584,18 @@ def status():
     # The latch alone is not enough: the voice reply must not promise to
     # follow when nothing is driving.
     out["follow_client"] = (time.time() - FOLLOW["seen"]) < 3.0
+    with HARDWARE_LOCK:
+        out["hardware"] = dict(HARDWARE)
     return jsonify(out)
+
+
+@app.get("/health/hardware")
+def health_hardware():
+    """Supply voltage, servo temperature and the applied firmware limits."""
+    with HARDWARE_LOCK:
+        hw = dict(HARDWARE)
+    hw["ok"] = bool(hw.get("ok"))
+    return jsonify(hw)
 
 
 @app.post("/command")
@@ -600,6 +718,13 @@ def velocity():
     data = request.get_json(force=True, silent=True) or {}
     if ROBOT is None or not get_state().get("connected"):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    # A supply/thermal fault blocks new motion until the next poll clears it.
+    # Otherwise the follow loop would simply re-lease 100 ms after the guard
+    # stopped the base and drive on a sagging rail.
+    with HARDWARE_LOCK:
+        hw = dict(HARDWARE)
+    if hw.get("action") == "stop":
+        return jsonify({"error": "power/thermal fault", **hw}), 409
     if data.get("stop"):
         VEL["lease"] = 0.0
         VEL["x"] = VEL["theta"] = 0.0
@@ -612,6 +737,10 @@ def velocity():
     FOLLOW["seen"] = time.time()
     x = float(np.clip(float(data.get("x", 0.0)), *VEL_LIMIT))
     theta = float(np.clip(float(data.get("theta", 0.0)), -25.0, 25.0))
+    # Keep both wheel speeds under the configured raw cap by scaling x and
+    # theta together, so a capped turn is still a turn, not a crooked drive.
+    x, theta = motor_limits.clamp_body_velocity(
+        x, theta, CFG["robot"]["wheel_radius_m"], CFG["robot"]["wheelbase_m"])
     STOP_EVENT.clear()
     VEL.update(x=x, theta=theta, lease=time.time() + 0.6)
     return jsonify({"ok": True, "x": x, "theta": theta,
@@ -630,6 +759,12 @@ def follow():
     on = bool(data.get("on", True))
     if on and (ROBOT is None or not get_state().get("connected")):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    if on:
+        with HARDWARE_LOCK:
+            hw = dict(HARDWARE)
+        if hw.get("action") == "stop":
+            return jsonify({"error": "power/thermal fault",
+                            "hardware": hw}), 409
     FOLLOW["on"] = on
     if on:
         STOP_EVENT.clear()
@@ -1083,6 +1218,9 @@ def main():
         except Exception:
             pass
         threading.Thread(target=worker, daemon=True).start()
+        # Independent of the motion worker: keeps polling voltage/temperature
+        # even while the base is idle, so the panel shows a real supply state.
+        threading.Thread(target=hardware_monitor, daemon=True).start()
 
     print(f"robot API on http://{args.host}:{args.port}")
     try:

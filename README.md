@@ -187,6 +187,12 @@ never send health or identity data through it. See `docs/plan_pear_bridge.md`.
 # Motor bus scan (power the robot first)
 .venv-robot/bin/python scripts/test_motor_bus.py
 
+# Which roles answer, at what voltage/temperature, with what limits
+.venv-robot/bin/python scripts/bus_health.py --limits
+
+# Record a demonstration episode (read-only; ACT/VLA prerequisite)
+.venv/bin/python scripts/demo_record.py --task "pick up the cup" --seconds 30
+
 # ROS 2 RealSense
 source /opt/ros/jazzy/setup.bash
 ros2 launch realsense2_camera rs_launch.py \
@@ -214,6 +220,13 @@ ros2 launch realsense2_camera rs_launch.py \
 - Motor-bus mapping (1 Mbaud):
   - `/dev/xlerobot_serial_b` → IDs 1–8 → **bus1** (left arm + head), use as `port1`
   - `/dev/xlerobot_serial_a` → IDs 1–6, 9, 10 → **bus2** (right arm + 2 wheels), use as `port2`
+- **Servo power is the weak point.** An arm sharing a bus with the head can brown
+  out the whole bus: the adapters stay enumerated but every servo goes silent.
+  `robot_api` now applies role-based torque/acceleration limits on connect and a
+  voltage/temperature watchdog (`GET /health/hardware`); `scripts/bus_health.py`
+  says which roles answer and at what voltage. The durable fix is the Pro-style
+  split (both arms on one feed, head + wheels on another) — see
+  `docs/RUNBOOK_ONSITE.md` §0b.
 - D455 must be on a direct USB3 port where possible. A hub plus stale ROS nodes caused
   stream drops/1–3 Hz; after killing stale nodes it runs at ~30 Hz.
 - LeRobot 0.7 now passes `connect()/configure()/disconnect()`, calibration restore,
