@@ -122,8 +122,77 @@ FOLLOW=0 ./scripts/start_demo.sh
 tail -n 50 data/logs/<服务名>.log
 ```
 
+日志位置、字段含义和常用排查命令见 **§1b**。
+
 紧急停止：按页面上的**急停**，或 `curl -X POST http://127.0.0.1:8090/estop`，
 或直接 `./scripts/stop_demo.sh`。
+
+---
+
+## 1b. 日志位置与排查（出问题先看这里）
+
+全部运行日志都在 **`data/logs/`**（相对项目根；`data/` 不进 git）。
+`demo_manager` 给每行加时间戳，各服务格式一致，直接 `tail` / `grep` 即可。
+
+| 文件 | 来源 | 关键内容 |
+|---|---|---|
+| `data/logs/robot_api.log` | robot_api `:8090` | 连接/限幅、follow 开关、限速/停车、急停、电压温度状态变化 |
+| `data/logs/head_track.log` | head_track | 跟随生命周期、`person.found` / `person.lost` / `search.start` |
+| `data/logs/camera_web.log` | camera_web `:8080` | 相机打开/租约、取图错误 |
+| `data/logs/voice_auto_web.log` | voice_auto_web `:8082` | ASR/TTS、意图解析 |
+| `data/logs/health_station_web.log` | health_station_web `:8084` | 采集会话、3D 管线 |
+| `data/logs/face_display.log` | face_display `:8086` | 表情显示状态 |
+| `data/logs/supervisor.log` | demo_manager | 服务启动/停止/重启 |
+| `data/logs/watchdog.log` | demo_manager | 子进程退出码、重启决策、退避 |
+| `data/logs/hardware.jsonl` | robot_api | 每 10 s（或状态变化时）的电压/温度时间线 |
+| `data/run/head_track.pid` / `.mode` / `.telemetry.json` | track_manager | 运行中的 PID、跟随模式、5 Hz 遥测 |
+
+每个服务日志按 10 MB × 3 轮转（`config.yaml` → `logs.max_bytes` /
+`logs.backup_count`），旧的叫 `.log.1/.2/.3`。`hardware.jsonl` 超限转为
+`hardware.jsonl.1`。
+
+robot_api 的**结构化事件行**格式：
+
+```
+robot_api INFO  follow.on source=http
+robot_api WARN  hardware.state from=ok to=low min_v=10.4 max_temp=41 reason="电压偏低 10.4 V"
+robot_api INFO  velocity.clamped requested=0.300,25.0 applied=0.225,18.7 cap=3000
+robot_api WARN  motion.stop reason=hardware detail="供电 5 V（应为 12 V）"
+robot_api INFO  connect.ok attempt=1 motors=16 arm_motors=12 head_motors=2 wheel_motors=2
+```
+
+head_track 的对应行：
+
+```
+head_track INFO person.found gap=0.0 pan=+3.4 dist=1.2 detector=mediapipe
+head_track WARN person.lost pan=-12.0 seen_for=8.2
+head_track INFO search.start bearing=-12.0 idle=3.1
+```
+
+常用命令：
+
+```bash
+# 实时跟踪两个关键服务
+tail -F data/logs/robot_api.log data/logs/head_track.log
+
+# 只看结构化事件（跳过 Flask/Werkzeug 访问行）
+grep -E " (INFO|WARN|ERROR) " data/logs/robot_api.log | tail -50
+
+# 为什么停车？供电有没有掉？
+grep -E "hardware.state|motion.stop|velocity.blocked|velocity.end" data/logs/robot_api.log
+tail -20 data/logs/hardware.jsonl | jq -c .
+
+# 跟随有没有跟丢、丢了多久
+grep -E "person.found|person.lost" data/logs/head_track.log
+```
+
+> Werkzeug 的访问行（`GET /status 200`）**默认关闭**——以前它会把
+> `robot_api.log` 刷成 10 MB 的轮询噪声。需要看请求级日志时，启动前设
+> `ROBOT_API_ACCESS_LOG=1`。
+
+排障顺序：先看 `hardware.jsonl` 判断是**供电**问题；再看
+`robot_api.log` 里 `hardware.state` / `velocity.blocked` 判断是**看门狗**
+主动停车；最后看 `head_track.log` 判断是**跟丢**还是**根本没检测到人**。
 
 ---
 

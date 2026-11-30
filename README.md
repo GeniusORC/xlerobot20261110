@@ -200,6 +200,49 @@ ros2 launch realsense2_camera rs_launch.py \
   rgb_camera.color_profile:=640x480x30
 ```
 
+## Logs / 日志位置
+
+All runtime logs are written under **`data/logs/`** (relative to the project
+root; `data/` is git-ignored). `demo_manager` prefixes each line with a
+timestamp, and every service writes with the same `%(asctime)s %(message)s`
+format, so one `tail` works everywhere:
+
+| File | Written by | Contents |
+|---|---|---|
+| `data/logs/robot_api.log` | `robot_api.py` (`:8090`) | connect/limits, follow on/off, velocity clamp/stop, e-stop, hardware state changes |
+| `data/logs/head_track.log` | `head_track.py` | tracker lifecycle, `person.found` / `person.lost` / `search.start` |
+| `data/logs/camera_web.log` | `camera_web.py` (`:8080`) | camera open/lease, snapshot errors |
+| `data/logs/voice_auto_web.log` | `voice_auto_web.py` (`:8082`) | ASR/TTS lifecycle, intents |
+| `data/logs/health_station_web.log` | `health_station_web.py` (`:8084`) | capture sessions, 3D pipeline |
+| `data/logs/face_display.log` | `face_display.py` (`:8086`) | face-display state |
+| `data/logs/supervisor.log` | `demo_manager` | service start/stop/restart |
+| `data/logs/watchdog.log` | `demo_manager` | child exit codes, restart decisions, backoff |
+| `data/logs/hardware.jsonl` | `robot_api` | 10 s (+on-change) supply-voltage / servo-temperature timeline |
+| `data/run/head_track.pid` / `.mode` / `.telemetry.json` | `track_manager` | live PID, tracker mode, 5 Hz telemetry |
+
+Each service log rotates at 10 MB × 3 (`config.yaml` → `logs.max_bytes`,
+`logs.backup_count`), so `robot_api.log.1/2/3` are older copies.
+`hardware.jsonl` rotates to `hardware.jsonl.1` at the same size limit.
+
+```bash
+# Follow everything live
+tail -F data/logs/robot_api.log data/logs/head_track.log
+
+# Only the structured events (skip Flask/Werkzeug noise)
+grep -E " (INFO|WARN|ERROR) " data/logs/robot_api.log | tail -50
+
+# Why did the base stop / did the supply sag?
+grep -E "hardware.state|motion.stop|velocity.blocked|velocity.end" data/logs/robot_api.log
+tail -20 data/logs/hardware.jsonl | jq -c .
+
+# Did the tracker see the person, and how long was the gap?
+grep -E "person.found|person.lost" data/logs/head_track.log
+```
+
+Werkzeug access lines (`GET /status 200`) are **quiet by default** — they used
+to fill `robot_api.log` with 10 MB of polls. Set `ROBOT_API_ACCESS_LOG=1` before
+starting the service if you need them for request-level debugging.
+
 ## Known issues
 
 - The XLeRobot config defaults to `wheel_radius=0.05`; the 5-inch wheel radius is

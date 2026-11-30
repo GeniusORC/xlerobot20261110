@@ -2094,6 +2094,70 @@ def test_demo_record():
     return all(good)
 
 
+def test_log_events():
+    """Structured event lines and the rotating JSONL history."""
+    import json
+
+    import log_events as le
+
+    good = []
+    good.append(check("event basic",
+                      le.format_event("robot_api", "follow.on", standoff=0.5),
+                      "robot_api INFO follow.on standoff=0.5"))
+    good.append(check("event level upper",
+                      le.format_event("x", "y", level="warn", a=1),
+                      "x WARN y a=1"))
+    good.append(check("event bool", le.format_event("x", "y", on=True),
+                      "x INFO y on=true"))
+    good.append(check("event bool false", le.format_event("x", "y", on=False),
+                      "x INFO y on=false"))
+    good.append(check("event none", le.format_event("x", "y", v=None),
+                      "x INFO y v=-"))
+    good.append(check("event float trimmed", le.format_event("x", "y", v=12.100),
+                      "x INFO y v=12.1"))
+    good.append(check("event float three dp", le.format_event("x", "y", v=0.1250),
+                      "x INFO y v=0.125"))
+    good.append(check("event quoted space",
+                      le.format_event("x", "y", note="hello world"),
+                      'x INFO y note="hello world"'))
+    good.append(check("event hyphen quote safe",
+                      le.format_event("x", "y", reason="power/thermal"),
+                      "x INFO y reason=power/thermal"))
+
+    line = le.format_event("robot_api", "hardware.state", level="WARN",
+                           action="stop", min_v=8.7, note="low rail")
+    parsed = le.parse_event(line)
+    good.append(check("parse component", parsed["component"], "robot_api"))
+    good.append(check("parse level", parsed["level"], "WARN"))
+    good.append(check("parse event", parsed["event"], "hardware.state"))
+    good.append(check("parse true", parsed["fields"]["action"], "stop"))
+    good.append(check("parse quoted", parsed["fields"]["note"], "low rail"))
+
+    # History: on change, otherwise at most once per interval.
+    good.append(check("history on change",
+                      le.should_record_history("ok", "stop", 100.0, 99.9), True))
+    good.append(check("history within interval",
+                      le.should_record_history("ok", "ok", 109.0, 100.0), False))
+    good.append(check("history at 11 s",
+                      le.should_record_history("ok", "ok", 111.0, 100.0), True))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hardware.jsonl"
+        le.record_jsonl(path, {"i": 1})
+        le.record_jsonl(path, {"i": 2})
+        rows = [json.loads(x) for x in path.read_text().splitlines()]
+        good.append(check("jsonl appends", [r["i"] for r in rows], [1, 2]))
+        # A record that would exceed max_bytes rotates to .1 first.
+        le.record_jsonl(path, {"i": 3}, max_bytes=path.stat().st_size + 1,
+                        backup_count=1)
+        good.append(check("jsonl rotated old file", path.with_name(
+            "hardware.jsonl.1").exists(), True))
+        good.append(check("jsonl rotated current", [json.loads(x)["i"] for x in
+                                                    path.read_text().splitlines()],
+                          [3]))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -2112,7 +2176,8 @@ def main():
                test_person_tracker_pose_mapping(),
                test_motor_limits(),
                test_bus_health(),
-               test_demo_record()]
+               test_demo_record(),
+               test_log_events()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

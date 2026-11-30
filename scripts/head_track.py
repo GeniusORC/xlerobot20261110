@@ -34,6 +34,7 @@ from config_loader import service_url, CFG
 import face_client as face
 import track_manager
 import person_track as v
+from log_events import emit
 
 ROBOT_API = service_url("robot_api")
 
@@ -397,6 +398,10 @@ def main():
     last_bearing = 0.0        # head pan the last time a person was visible
     search_at = 0.0
     search_dir = 1.0
+    tracking = False
+    lost_at = 0.0
+    searching = False
+    last_drive = 0.0
     last_sync = 0.0
     last_latch = 0.0
     last_telem = 0.0
@@ -428,6 +433,13 @@ def main():
                 cy = f["y"] + f["h"] / 2.0
                 dist = f.get("distance_m")
                 last_bearing = float(head.pan)
+                if not tracking:
+                    tracking = True
+                    searching = False
+                    gap = (time.time() - lost_at) if lost_at else 0.0
+                    emit("head_track", "person.found", gap=f"{gap:.1f}",
+                         pan=f"{head.pan:+.1f}", dist=dist,
+                         detector=s.get("detector", "-"))
                 head.step(u, cy, s["width"], s["height"])
                 if not args.no_face:
                     smiling = bool(s.get("smiling"))
@@ -439,12 +451,23 @@ def main():
                     print(f"person at ({u:.0f},{cy:.0f}) d={dist}m "
                           f"pan={head.pan:+.1f} tilt={head.tilt:+.1f}", flush=True)
             else:
+                if tracking:
+                    tracking = False
+                    lost_at = time.time()
+                    emit("head_track", "person.lost", level="WARN",
+                         pan=f"{head.pan:+.1f}",
+                         seen_for=f"{lost_at - last_seen:.1f}")
                 if not args.no_face and last_smile is not None:
                     last_smile = None
                     face.emotion("neutral", hold=2)
                 idle = time.time() - last_seen
                 if idle > args.search_after and time.time() - search_at > 0.6:
                     search_at = time.time()
+                    if not searching:
+                        searching = True
+                        emit("head_track", "search.start",
+                             bearing=f"{last_bearing:+.1f}",
+                             idle=f"{idle:.1f}")
                     # First steer back toward where the person was last seen;
                     # only begin a full sweep once roughly centred on it.
                     if abs(last_bearing - head.pan) > 6.0:
@@ -478,6 +501,13 @@ def main():
             if follower is not None:
                 x, theta = follower.update(dist, head.pan,
                                            seen=bool(s and s.get("present")))
+                if (x or theta) and now - last_drive >= 5.0:
+                    # A 5 s trace of what the follow law asks the base to do;
+                    # robot_api logs the clamp/stop side of the same command.
+                    last_drive = now
+                    emit("head_track", "follow.drive",
+                         x=f"{x:+.2f}", theta=f"{theta:+.1f}", dist=dist,
+                         pan=f"{head.pan:+.1f}")
                 if args.verbose and (x or theta):
                     print(f"follow x={x:+.2f} m/s theta={theta:+.1f} deg/s "
                           f"d={dist}", flush=True)

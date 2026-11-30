@@ -24,6 +24,7 @@ import argparse
 import builtins
 import math
 import json
+import logging
 import os
 import queue
 import threading
@@ -39,6 +40,8 @@ from lerobot_robot_xlerobot_2wheels import XLerobot2Wheels, XLerobot2WheelsConfi
 from config_loader import CFG, project_path, service_url
 from head_authority import HeadAuthority, KNOWN_OWNERS, OWNER_TELEOP
 import motor_limits
+from log_events import (HISTORY_INTERVAL_S, emit, record_jsonl,
+                        should_record_history)
 
 app = Flask(__name__)
 STATE = {
@@ -119,6 +122,13 @@ HARDWARE = {
 }
 HARDWARE_LOCK = threading.Lock()
 
+# Log rate limits: a broken follow client retries at ~8 Hz, and one line per
+# retry would bury the events worth reading.  Clamps and refusals are logged
+# at most once every 5 s.
+_LAST_CLAMP = [0.0]
+_LAST_BLOCK = [0.0]
+_LOG_RATE_S = 5.0
+
 
 def set_state(**kwargs):
     with STATE_LOCK:
@@ -145,13 +155,23 @@ def connect_robot(cfg):
             with HARDWARE_LOCK:
                 HARDWARE["limits"] = limits
                 HARDWARE["errors"] = list(limits["errors"])
-            print(f"motor limits: {limits['count']} motors, "
-                  f"{len(limits['errors'])} errors", flush=True)
-            for err in limits["errors"]:
-                print(f"  limit not applied: {err}", flush=True)
+            roles: dict[str, int] = {}
+            for name in limits["applied"]:
+                role = motor_limits.role_of(name) or "other"
+                roles[role] = roles.get(role, 0) + 1
+            emit("robot_api", "connect.ok", attempt=attempt + 1,
+                 ports=f"{cfg.port1},{cfg.port2}", motors=limits["count"],
+                 **{f"{role}_motors": count
+                    for role, count in sorted(roles.items())})
+            if limits["errors"]:
+                emit("robot_api", "limits.errors", level="ERROR",
+                     count=len(limits["errors"]))
+                for err in limits["errors"]:
+                    emit("robot_api", "limits.error", level="ERROR", detail=err)
             return robot
         except Exception as e:
-            print(f"connect attempt {attempt + 1} failed: {type(e).__name__}: {e}")
+            emit("robot_api", "connect.fail", level="ERROR",
+                 attempt=attempt + 1, error=f"{type(e).__name__}: {e}")
             try:
                 robot.disconnect()
             except Exception:
@@ -250,6 +270,7 @@ def _stop():
         ROBOT.stop_base()
     except Exception:
         pass
+    emit("robot_api", "motion.stop", reason="command")
     set_state(busy=False, message="已停止", x_vel=0.0, theta_vel=0.0)
 
 
@@ -264,6 +285,7 @@ def _reset_motion():
     ARM_STOP.set()
     FOLLOW["on"] = False
     VEL.update(x=0.0, theta=0.0, lease=0.0)
+    emit("robot_api", "motion.reset")
     HEAD_AUTHORITY.force_release()  # reset owns the head while it ramps it
     set_state(follow=False, x_vel=0.0, theta_vel=0.0,
               busy=True, message="正在重置")
@@ -312,6 +334,8 @@ def _apply_velocity():
     if not VEL["lease"]:
         return False
     if not FOLLOW["on"] or STOP_EVENT.is_set() or time.time() > VEL["lease"]:
+        reason = ("follow_off" if not FOLLOW["on"] else
+                  "estop" if STOP_EVENT.is_set() else "lease_expired")
         VEL["lease"] = 0.0
         if get_state().get("x_vel") or get_state().get("theta_vel"):
             set_state(x_vel=0.0, theta_vel=0.0)
@@ -319,6 +343,7 @@ def _apply_velocity():
             ROBOT.stop_base()
         except Exception:
             pass
+        emit("robot_api", "velocity.end", reason=reason)
         return False
     try:
         _rmw(ROBOT.send_action, {"x.vel": VEL["x"], "theta.vel": VEL["theta"]})
@@ -365,7 +390,17 @@ def hardware_monitor():
     the servos simply stop answering.  Polling ``Present_Voltage`` is the only
     early warning, so a sag now stops the base with a clear message instead of
     losing the bus mid-follow.
+
+    Two records survive the service: a ``hardware.state`` event on every
+    transition, and a sample in ``data/logs/hardware.jsonl`` every
+    ``logs.hardware_history_s`` seconds (and on every transition, so a brief
+    sag is never missed between samples).
     """
+    history = project_path(CFG["logs"]["dir"]) / "hardware.jsonl"
+    interval = float((CFG.get("logs") or {}).get("hardware_history_s",
+                                                 HISTORY_INTERVAL_S))
+    max_bytes = CFG["logs"]["max_bytes"]
+    last_hist = 0.0
     while not SHUTDOWN:
         time.sleep(2.0)
         if ROBOT is None or not get_state().get("connected"):
@@ -386,9 +421,34 @@ def hardware_monitor():
         else:
             decision["ok"] = decision["action"] != "stop"
         decision["errors"] = errors
-        decision["updated"] = time.time()
+        now = time.time()
+        decision["updated"] = now
         with HARDWARE_LOCK:
+            previous = HARDWARE.get("action")
             HARDWARE.update(decision)
+        if decision["action"] != previous:
+            emit("robot_api", "hardware.state",
+                 level=("WARN" if decision["action"] in ("stop", "unknown")
+                        else "INFO"),
+                 **{"from": previous, "to": decision["action"]},
+                 min_v=decision.get("min_voltage_v"),
+                 max_temp=decision.get("max_temp_c"),
+                 reason="; ".join(decision["reasons"]) or "-")
+        if should_record_history(previous, decision["action"], now, last_hist,
+                                 interval):
+            record_jsonl(history, {
+                "t": round(now, 3),
+                "iso": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "action": decision["action"],
+                "min_v": decision.get("min_voltage_v"),
+                "max_temp": decision.get("max_temp_c"),
+                "v_state": decision.get("voltage_state"),
+                "t_state": decision.get("thermal_state"),
+                "n_voltage": decision["samples"]["voltage"],
+                "n_temperature": decision["samples"]["temperature"],
+                "errors": len(errors),
+            }, max_bytes=max_bytes, backup_count=1)
+            last_hist = now
         if decision["action"] != "stop":
             continue
         moving = (FOLLOW["on"] or VEL["lease"]
@@ -398,6 +458,8 @@ def hardware_monitor():
         VEL["lease"] = 0.0
         VEL["x"] = VEL["theta"] = 0.0
         FOLLOW["on"] = False
+        emit("robot_api", "motion.stop", level="WARN", reason="hardware",
+             detail="; ".join(decision["reasons"]))
         try:
             ROBOT.stop_base()
         except Exception:
@@ -724,11 +786,18 @@ def velocity():
     with HARDWARE_LOCK:
         hw = dict(HARDWARE)
     if hw.get("action") == "stop":
+        now = time.time()
+        if now - _LAST_BLOCK[0] > _LOG_RATE_S:
+            _LAST_BLOCK[0] = now
+            emit("robot_api", "velocity.blocked", level="WARN",
+                 action=hw.get("action"),
+                 reason="; ".join(hw.get("reasons") or []) or "-")
         return jsonify({"error": "power/thermal fault", **hw}), 409
     if data.get("stop"):
         VEL["lease"] = 0.0
         VEL["x"] = VEL["theta"] = 0.0
         COMMANDS.put("stop")
+        emit("robot_api", "velocity.clear", source="client")
         return jsonify({"ok": True, "stopped": True})
     if not FOLLOW["on"]:
         # 409, not 403: the client is allowed to ask, it just has to enable
@@ -739,8 +808,17 @@ def velocity():
     theta = float(np.clip(float(data.get("theta", 0.0)), -25.0, 25.0))
     # Keep both wheel speeds under the configured raw cap by scaling x and
     # theta together, so a capped turn is still a turn, not a crooked drive.
+    requested = (x, theta)
     x, theta = motor_limits.clamp_body_velocity(
         x, theta, CFG["robot"]["wheel_radius_m"], CFG["robot"]["wheelbase_m"])
+    if (x, theta) != requested:
+        now = time.time()
+        if now - _LAST_CLAMP[0] > _LOG_RATE_S:
+            _LAST_CLAMP[0] = now
+            emit("robot_api", "velocity.clamped",
+                 requested=f"{requested[0]:.3f},{requested[1]:.1f}",
+                 applied=f"{x:.3f},{theta:.1f}",
+                 cap=motor_limits.wheel_max_raw())
     STOP_EVENT.clear()
     VEL.update(x=x, theta=theta, lease=time.time() + 0.6)
     return jsonify({"ok": True, "x": x, "theta": theta,
@@ -765,6 +843,7 @@ def follow():
         if hw.get("action") == "stop":
             return jsonify({"error": "power/thermal fault",
                             "hardware": hw}), 409
+    previous = FOLLOW["on"]
     FOLLOW["on"] = on
     if on:
         STOP_EVENT.clear()
@@ -776,6 +855,8 @@ def follow():
                 ROBOT.stop_base()
             except Exception:
                 pass
+    if on != previous:
+        emit("robot_api", "follow.on" if on else "follow.off", source="http")
     set_state(follow=on, message="跟人模式已开启" if on else "跟人模式已关闭")
     return jsonify({"ok": True, "follow": on})
 
@@ -794,6 +875,7 @@ def follow_heartbeat():
 
 @app.post("/estop")
 def estop():
+    emit("robot_api", "estop", level="WARN", source="http")
     ARM_STOP.set()
     STOP_EVENT.set()
     FOLLOW["on"] = False
@@ -1199,6 +1281,21 @@ def main():
     ap.add_argument("--wheelbase", type=float, default=CFG["robot"]["wheelbase_m"])
     args = ap.parse_args()
 
+    if not os.environ.get("ROBOT_API_ACCESS_LOG"):
+        # Werkzeug writes one line per request; /status is polled several
+        # times a second, which is how this log reached 10 MB of noise.  Keep
+        # warnings/errors, drop the 200 lines; set ROBOT_API_ACCESS_LOG=1 to
+        # get the old behaviour back.
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    emit("robot_api", "start", port=args.port,
+         ports=f"{args.port1},{args.port2}", wheelbase=args.wheelbase,
+         wheel_cap=motor_limits.wheel_max_raw(),
+         access_log=bool(os.environ.get("ROBOT_API_ACCESS_LOG")))
+    for role, lim in sorted(((CFG.get("motors") or {}).get("limits")
+                             or {}).items()):
+        emit("robot_api", "limits.config", role=role,
+             torque=lim.get("torque"), acceleration=lim.get("acceleration"))
+
     cfg = XLerobot2WheelsConfig(
         port1=args.port1,
         port2=args.port2,
@@ -1209,9 +1306,11 @@ def main():
     )
     ROBOT = connect_robot(cfg)
     if ROBOT is None:
-        print("Could not connect robot")
+        emit("robot_api", "connect.giveup", level="ERROR",
+             hint="check power/e-stop and run scripts/bus_health.py")
         set_state(connected=False, message="机器人未连接")
     else:
+        emit("robot_api", "connected")
         set_state(connected=True, message="已连接")
         try:
             ROBOT.stop_base()
@@ -1222,11 +1321,12 @@ def main():
         # even while the base is idle, so the panel shows a real supply state.
         threading.Thread(target=hardware_monitor, daemon=True).start()
 
-    print(f"robot API on http://{args.host}:{args.port}")
+    print(f"robot API on http://{args.host}:{args.port}", flush=True)
     try:
         app.run(host=args.host, port=args.port, threaded=True)
     finally:
         SHUTDOWN = True
+        emit("robot_api", "shutdown")
         STOP_EVENT.set()
         ARM_STOP.set()
         if ROBOT is not None:

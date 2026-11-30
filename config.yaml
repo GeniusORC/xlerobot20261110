@@ -64,6 +64,7 @@ logs:
   dir: "data/logs"             # relative to project root; persistent across reboots
   max_bytes: 10485760          # 10 MB per log file before rotation
   backup_count: 3
+  hardware_history_s: 10       # robot_api writes a voltage/temp sample this often
 
 arms:
   max_step: 2.0               # normalized units per 30 Hz tick
