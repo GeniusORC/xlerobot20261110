@@ -1,9 +1,10 @@
 # 导航（ROS 2 + RTAB-Map + Nav2）— 现场手册
 
 更新：2026-12-01
-状态：**Stage 0 链路、Stage 1 抬轮实测、Stage 2 Nav2 启动冒烟均已通过**
-（D455 + RTAB-Map 视觉里程计正常；前进/后退/原地转轮速误差 ≤3%；Nav2 8 节点
-configure 无 FATAL）；**闭环导航（Stage 3）尚未做，导航目标从未下发过**。
+状态：**Stage 0 链路、Stage 1 抬轮实测、Stage 2 启动冒烟、Stage 3 全栈静态验证均已通过**
+（D455 + RTAB-Map 视觉里程计正常；前进/后退/原地转轮速误差 ≤3%；Nav2 六节点
+在真实 odom TF 下全部 active、零 FATAL、costmap/速度链全通）；
+**闭环导航（Stage 3 发目标移动）尚未做，导航目标从未下发过**。
 舵机总线 2026-12-01 现场 `bus_health.py` 16/16、约 11.8–12.1 V。
 对应路线图：`docs/plan_nav2_vla.md` §6。
 
@@ -282,14 +283,48 @@ source /opt/ros/jazzy/setup.bash
 python3 scripts/nav/send_goal.py --x 0.3      # 先架空，再落地
 ```
 
-### Stage 2 全栈启动顺序（待真机）
+### Stage 3 全栈静态验证（2026-12-01，已通过，未发目标）
+
+把四层（`robot_api` → D455/RTAB-Map → `cmd_vel_bridge` → Nav2）全部拉起、
+**不发任何运动指令**，验证生命周期、TF、costmap 与速度链。这一轮抓到并修掉
+三个真实集成问题，全部固化进离线校验（`check.sh` 现 537 项）：
+
+| # | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | Nav2 static_layer 收不到地图，`map` 帧不存在 | RTAB-Map launch 默认 `namespace=rtabmap`，地图/TF 都在 `/rtabmap/` 下 | `odom.launch.py` 传 `namespace:=""`，地图落到根 `/map`、`/odom`，TF 链 `map→odom→base_link→camera_link` 全通 |
+| 2 | `bt_navigator` 报 `"wait" action server not available`，无法激活 | `behavior_plugins` 漏了 `wait`，但恢复行为树要调它 | 补 `nav2_behaviors::Wait`，校验器新增“必须有 wait 插件”规则 |
+| 3 | 锁头后实测偏目标 0.3°/0.8°，且 `Port is in use` 会让单次斜坡静默失败 | `_lock_head` 斜坡一旦步长 <0.1° 就返回，不读回、不重试 | 斜坡后追加“读回 + 保持精确目标”闭环（有界 20 次），离线用总线竞争假件锁定 |
+
+另外修掉两个会误判的小问题：
+
+- `send_goal.py` 新建节点的 TF 缓存是空的，立刻查 `map→odom` 会误报
+  “frame does not exist”；预检前先 `_warm_tf_buffer()` 自转 5 s。
+- 桥的 `--max-angular` 单位是**度/秒**（内部 `math.degrees` 转换），正确
+  上限是 `--max-angular 17.0`（0.3 rad/s ≈ 17.2°/s，低于 20°/s 包络），
+  不是 `0.30`。
+
+**关于锁头精度的诚实结论**：STS3215 头部舵机本身有定位死区（实测 pan
+≈0.15°、tilt ≈0.8°，合 2–6 个 raw step）。死区内改 goal 物理上不会动，
+所以保持闭环的容差设为 1.0°——它防的是“整段斜坡写失败、头还偏着十几度”
+的真故障，而不是逼硬件做不到的亚死区精度。舵机扭矩使能、负载 2.8–3.6%、
+大角度动作正常，机械无卡死。
+
+静态验证最终状态：Nav2 六个生命周期节点全部 `active [3]`、零 FATAL；
+`/navigate_to_pose` 等三个 action 在线；`/cmd_vel_nav` 1 发 1 订、
+`/cmd_vel` 唯一运动订阅者是 bridge；两层 costmap 都订阅 `d455_cloud`
+（local 在 odom 帧、global 在 map 帧，0.05 m）；bridge 以 10 Hz 发零速，
+两轮 `Present_Velocity=0`，全程底盘静止。`send_goal.py` 三项预检在全新节点上
+PASS。**导航目标仍未下发过，闭环移动未测。**
+
+### Stage 2 全栈启动顺序（待真机闭环）
 
 ```bash
 ./scripts/stop_demo.sh                      # 释放 D455
 source /opt/ros/jazzy/setup.bash
 ros2 launch scripts/nav/launch/odom.launch.py        # 终端 1
 ./scripts/start_demo.sh --nav                        # 终端 2
-python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.20
+# --max-angular 单位是度/秒：17 deg/s ≈ 0.3 rad/s，低于 20 deg/s 包络
+python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.20 --max-angular 17.0
 ros2 launch scripts/nav/launch/nav2.launch.py        # 终端 3
 # 发目标（先用 send_goal.py 的预检，再架空、最后落地）：
 python3 scripts/nav/send_goal.py --x 0.3

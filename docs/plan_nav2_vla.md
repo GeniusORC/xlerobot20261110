@@ -14,7 +14,7 @@
 | 转成 LeRobot 数据集 | 🟡 需要真机录一段真实数据 | 舵机总线未恢复 |
 | 训练 ACT | 🟡 笔记本 CPU 可跑小模型，但需要数据 | 同上 |
 | 机上跑策略 | 🔴 未实现 | 需要真机 + 安全包络验证 |
-| Nav2 / RTAB-Map | 🟡 Stage 0 链路 + Stage 1 抬轮 + Stage 2 启动冒烟已通过，Stage 3 闭环未做 | 落地目视确认转向；闭环定位精度待测 |
+| Nav2 / RTAB-Map | 🟡 Stage 0/1/2 + Stage 3 全栈静态验证已通过（六节点 active、零 FATAL），闭环移动未做 | 落地目视确认转向；闭环定位精度待测 |
 
 没有真机数据之前，任何“已经会做 XX”的说法都不成立。
 
@@ -190,23 +190,27 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 - **待确认**：+θ 是物理左转还是右转，需要落地目视；若相反，bridge 加
   `--invert-angular`，不改驱动。
 
-### Stage 2–3（Stage 2 脚手架 + 冒烟通过，闭环待真机）
+### Stage 2–3（Stage 3 全栈静态验证通过，闭环移动待真机）
 
 1. ~~Stage 1：抬轮，确认方向、±20% 速度、急停/断桥停车~~ **完成**（断桥停车
    的租约路径仍待一次 kill -9 复测）；
 2. Stage 2 脚手架：`scripts/nav/config/nav2_params.yaml` +
-   `launch/nav2.launch.py` + `validate_nav2_config.py`（离线门禁，528 项）。
+   `launch/nav2.launch.py` + `validate_nav2_config.py`（离线门禁，537 项）。
    冒烟中修掉 5 个真实配置坑：`bt_loop_duration` 必须整数毫秒、VoxelGrid
    `z_voxels ≤ 16`、膨胀半径必须 ≥ footprint 内切半径 0.36 m、collision
    monitor polygon 用 `footprint_topic`、**controller 必须在 launch 里把
-   `cmd_vel` remap 到 `cmd_vel_nav` 否则绕过 collision_monitor**。8 节点
-   configure 无 FATAL、ROS 图确认 1 发布/1 订阅的速度链；无 odom 时停在
-   inactive 等 TF 属预期；
-3. Stage 3 工具已就位（待真机）：`scripts/nav/send_goal.py` 下发前强制预检
-   （nav/follow 状态、map→odom→base_link TF、点云新鲜度），Ctrl-C/超时自动
-   取消目标。待办：全栈启动（odom → robot_api/bridge → nav2），先架空发
-   `NavigateToPose` 确认转向符号，再落地 3 m × 3 m 闭环；实测含手臂
-   footprint 后替换占位值。
+   `cmd_vel` remap 到 `cmd_vel_nav` 否则绕过 collision_monitor**；
+3. **Stage 3 全栈静态验证（2026-12-01，未发目标）已通过**：四层全部拉起后
+   又抓到并修掉三个集成问题——RTAB-Map 默认 `namespace=rtabmap` 导致
+   `/map`/TF 不在根命名空间（改 `namespace:=""`）、`behavior_plugins` 漏
+   `wait` 导致 bt_navigator 无法加载恢复行为树（补上并加校验）、`_lock_head`
+   单次斜坡在总线竞争（`Port is in use`）下会静默失败（追加有界读回保持
+   闭环，容差 1.0°，离线假件锁定）。另修 `send_goal.py` 冷节点 TF 缓存
+   预热、明确 bridge `--max-angular` 单位是度/秒（正确值 17.0）。最终六个
+   生命周期节点在真实 odom TF 下全部 `active`、零 FATAL、两层 costmap 吃
+   D455 点云、速度链闭合、bridge 全程发零速且两轮静止；
+4. Stage 3 闭环移动（待真机）：先架空发 `NavigateToPose` 确认 +θ 转向符号，
+   再落地 3 m × 3 m 闭环；实测含手臂 footprint 后替换占位值。
 
 **通过标准**：3 m × 3 m 回到起点误差 < 0.3 m；`/cmd_vel` 0.1 m/s 时实际速度
 ±20% 内（0.05 m/s 档已达 ≤3%）；断网/节点崩溃后底盘 1 s 内停；急停后

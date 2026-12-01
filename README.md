@@ -172,9 +172,19 @@ still unverified.** Stage 2 adds a Nav2 parameter file and launch under
 plus an offline validator that is part of `check.sh`; a no-base launch smoke
 test brings all eight Nav2 nodes through configuration without errors and
 confirms the controller is remapped onto `cmd_vel_nav` so it cannot bypass the
-collision monitor. `scripts/nav/send_goal.py` is the only goal-sending entry
-point and refuses to move unless nav mode, the map->odom->base_link TF and a
-fresh point cloud are all present. No navigation goal has ever been sent. See
+collision monitor. A Stage 3 full-stack static validation (2026-12-01, no goal
+sent) then brought all four layers up together and fixed three real integration
+bugs: RTAB-Map needed an empty namespace so `/map` and the map->odom->base_link
+TF land at the root, the behavior server was missing the `wait` plugin the
+recovery BT requires, and `_lock_head` now reads back and re-holds the exact
+target (bounded retries, 1.0 degree tolerance matching the STS3215 deadband) so
+a contended-bus ramp can no longer silently leave the head turned away. All six
+lifecycle nodes reach `active` with zero FATAL, both costmaps consume the D455
+cloud, the cmd_vel chain stays one-publisher/one-subscriber, and the bridge
+holds zero velocity with both wheels stationary. `scripts/nav/send_goal.py` is
+the only goal-sending entry point and refuses to move unless nav mode, the
+map->odom->base_link TF and a fresh point cloud are all present (warming its TF
+buffer first). No navigation goal has ever been sent. See
 `scripts/nav/README.md` for the Chinese runbook.
 
 ## PEAR task planner (planning only)
