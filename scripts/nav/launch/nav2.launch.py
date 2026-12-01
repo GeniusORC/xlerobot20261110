@@ -62,6 +62,11 @@ def generate_launch_description():
             output="screen",
             arguments=["--ros-args", "--log-level", log_level],
             parameters=[configured_params],
+            # The controller publishes on its default topic name 'cmd_vel'.
+            # Remap it to cmd_vel_nav so the collision monitor is the only
+            # thing that reaches the bridge's /cmd_vel subscription. Without
+            # this remap the controller would bypass the monitor entirely.
+            remappings=[("cmd_vel", "cmd_vel_nav")],
         ),
         Node(
             package="nav2_planner",

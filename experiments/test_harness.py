@@ -2251,6 +2251,37 @@ def test_nav2_params():
     good.append(check("nav2 rejects missing lifecycle node",
                       any("lifecycle manager missing" in p for p in
                           module.validate_doc(no_monitor, CFG)), True))
+
+    # The launch file must remap the controller's default cmd_vel topic,
+    # otherwise Nav2 would publish straight to the bridge and silently bypass
+    # the collision monitor.  Checked as source text because ROS is not on the
+    # offline test interpreter's path.
+    launch_src = (ROOT / "scripts" / "nav" / "launch"
+                  / "nav2.launch.py").read_text()
+    good.append(check("nav2 launch remaps cmd_vel",
+                      'remappings=[("cmd_vel", "cmd_vel_nav")]' in launch_src,
+                      True))
+    good.append(check("nav2 launch has no amcl node",
+                      "nav2_amcl" not in launch_src and
+                      '"amcl"' not in launch_src, True))
+    # The monitor's input must match the remapped output and its output must
+    # match the bridge subscription, so the whole chain is one closed loop.
+    monitor = doc["collision_monitor"]["ros__parameters"]
+    good.append(check(
+        "nav2 cmd_vel chain",
+        (monitor["cmd_vel_in_topic"], monitor["cmd_vel_out_topic"]),
+        ("cmd_vel_nav", "cmd_vel")))
+
+    # The Stage 3 goal sender must keep every safety guard: pre-flight before
+    # the goal, BasicNavigator (action client, not serial), and a Ctrl-C
+    # cancellation path.  It must never open a servo bus itself.
+    goal_src = (ROOT / "scripts" / "nav" / "send_goal.py").read_text()
+    good.append(check("goal sender preflight", "preflight(" in goal_src, True))
+    good.append(check("goal sender cancellable",
+                      "cancelTask" in goal_src, True))
+    good.append(check("goal sender uses action only",
+                      "BasicNavigator" in goal_src and
+                      "serial" not in goal_src.lower(), True))
     return all(good)
 
 
