@@ -31,7 +31,7 @@
 | 结构化日志 / 硬件时间线 | `log_events.py` 单测 + 假总线跑 `hardware_monitor` | 离线验证 |
 | 导航模式锁头 + `/nav` 互斥 | 假总线 HTTP 实测 + 真机锁头（pan→0.46 / tilt→-62.5） | 真机验证 |
 | D455 + RTAB-Map 视觉里程计（Stage 0） | 真机 D455：节点/话题/TF 起来，odom quality 167–201 | 链路打通，**闭环精度未测** |
-| `/cmd_vel` → `/nav/velocity` bridge | `nav_math` 离线测试 | 离线验证，**待抬轮实测** |
+| `/cmd_vel` → `/nav/velocity` bridge | `nav_math` 离线测试 + 真机零速联调（`nav_client=true`，急停后 bridge 自动退出） | 零速通过，**待抬轮测速/方向** |
 | LeRobot 0.7 落地 | 抬轮测速通过；地面里程/10 分钟遥操作未做 | 保持 0.6.1 为主 |
 | 临床有效性 | 无 IMU/标记真值、无队列 | **明确不做宣称** |
 

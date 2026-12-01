@@ -174,6 +174,16 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 - 因此 `cmd_vel_bridge` 的 `/nav` 请求单独用 `--nav-timeout`（默认 20 s），
   不能沿用 `/nav/velocity` 的 0.4 s 超时。
 
+### Stage 1 零速联调（2026-12-01，未驱动轮子）
+
+- `start_demo.sh --nav`（只启动 `robot_api`）+ `odom.launch.py` +
+  `cmd_vel_bridge.py` 同时运行；D455 彩色约 26.8 Hz，`odom -> base_link`
+  TF 存在，`/nav` 锁头成功。
+- `/status` 为 `nav=true`、`follow=false`、`nav_client=true`；连续 6 s 发零
+  速度，`x_vel`/`theta_vel` 保持 0。
+- `POST /estop` 后 bridge 收到 409 并自行退出，`/nav` 关闭、`nav_client=false`。
+- **尚未做**：抬轮后 0.1 m/s 的实际速度 ±20%、方向、`--invert-angular`。
+
 ### Stage 1–3（供电已恢复，待抬轮验证）
 
 1. Stage 1：抬轮，`cmd_vel_bridge --max-linear 0.10`，确认方向、±20% 速度、
@@ -185,8 +195,9 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 **通过标准**：3 m × 3 m 回到起点误差 < 0.3 m；`/cmd_vel` 0.1 m/s 时实际速度
 ±20% 内；断网/节点崩溃后底盘 1 s 内停；急停后 bridge 收到 409 并退出。
 
-> 真机验证前的诚实边界：以上只是 **Stage 0 链路打通**，不是“能导航”。
-> 头部固定位姿、相机俯仰、底盘 footprint 都还需要实测。
+> 真机验证前的诚实边界：Stage 0 链路、锁头和零速桥接已验证，但**还没让
+> 底盘按视觉指令走过**——不能写“能导航”。头部固定位姿、相机俯仰、底盘
+> footprint 都还需要实测。
 
 ---
 

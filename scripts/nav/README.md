@@ -151,6 +151,15 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
 停止发速度 0.5 s 后，bridge 会主动发 0；即使 bridge 崩溃，`robot_api` 的
 0.6 s 租约也会停车。
 
+### 已完成：零速联调（2026-12-01，未驱动轮子）
+
+- `start_demo.sh --nav` + `odom.launch.py` + `cmd_vel_bridge.py` 同时运行；
+  D455 彩色约 **26.8 Hz**，`odom -> base_link` TF 存在，`/nav` 锁头成功。
+- `/status`：`nav=true`、`follow=false`、`nav_client=true`；连续发
+  `/cmd_vel` 零速度 6 s，`x_vel`/`theta_vel` 保持 0。
+- `POST /estop` 后 bridge 收到 409 并**自行退出**，`/nav` 关闭、`nav_client=false`。
+- **还没做**：抬轮后 0.1 m/s 的实际速度 ±20%、方向、`--invert-angular`。
+
 ### 通过标准
 
 - `curl -s :8090/status` 中 `nav=true`、`follow=false`、`nav_client=true`；
