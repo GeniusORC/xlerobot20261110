@@ -15,12 +15,15 @@ D455 装在 360° 头部上，而 RTAB-Map 把**相机**当作唯一的里程计
 
 因此导航模式（`POST /nav {"on": true}`）会：
 
-1. 关闭 follow（`FOLLOW on=false`）；
-2. 强制释放头部租约（face / health / teleop 都不能再抢）；
-3. 把头部**同步** ramp 到固定位姿并锁住：
+1. 先停车并清空速度租约，再关闭 follow（`FOLLOW on=false`）；
+2. 清空排队中的运动命令；已在执行的动作会在下一次 50 ms 循环检查到
+   `NAV` 后自行停止，不会在锁头期间再发速度；
+3. 强制释放头部租约（face / health / teleop 都不能再抢）；
+4. 把头部**同步** ramp 到固定位姿并锁住：
    - `navigation.head_pan`（默认 `0.0`，跟随律里的“正前方”）；
    - `navigation.head_tilt`（默认 `-63.6`，已测的平视位姿；**需在真机确认**）；
-4. 在导航模式下，`POST /head` 一律返回 409，直到 `POST /nav {"on": false}`。
+5. 在导航模式下，`POST /head` 一律返回 409，直到 `POST /nav {"on": false}`；
+   `/follow`、`/velocity` 和非 stop 的 `/command` 也返回 409。
 
 锁头是**模式**，不是建议：`/nav` 返回 200 时头部已经到位，bridge 才会开始发速度。
 语音“停下”、页面急停、`/estop` 都会同时关闭导航并清空速度租约。

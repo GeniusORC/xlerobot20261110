@@ -373,14 +373,23 @@ def _reset_motion():
 
 
 def _move(x: float, theta: float, duration: float, message: str):
+    # Navigation is the only motion owner once it is on.  A command that was
+    # already running (or queued just before /nav) must not clear STOP_EVENT,
+    # overwrite the nav status message, or drive one more pulse.
+    if NAV["on"]:
+        return
     STOP_EVENT.clear()
     set_state(busy=True, message=message)
     deadline = time.time() + duration
     try:
-        while time.time() < deadline and not STOP_EVENT.is_set():
+        while (time.time() < deadline and not STOP_EVENT.is_set()
+               and not NAV["on"]):
             _rmw(ROBOT.send_action, {"x.vel": x, "theta.vel": theta})
             time.sleep(0.05)
         ROBOT.stop_base()
+        if NAV["on"]:
+            set_state(busy=False, x_vel=0.0, theta_vel=0.0)
+            return
         set_state(busy=False, message="已停止" if STOP_EVENT.is_set() else message + "，已停稳",
                   x_vel=0.0, theta_vel=0.0)
     except Exception as e:
@@ -590,7 +599,8 @@ def _look_at_person():
     deadline = time.time() + 6.0
     found = False
     try:
-        while time.time() < deadline and not STOP_EVENT.is_set():
+        while (time.time() < deadline and not STOP_EVENT.is_set()
+               and not NAV["on"]):
             try:
                 r = requests.get(service_url("camera_web") + "/snapshot/head", timeout=1)
                 r.raise_for_status()
@@ -614,9 +624,15 @@ def _look_at_person():
                         set_state(busy=False, message="已经面向您了", x_vel=0.0, theta_vel=0.0)
                         return
                     theta = max(-12.0, min(12.0, -err * 60.0))
+                    if NAV["on"]:
+                        break
                     _rmw(ROBOT.send_action, {"x.vel": 0.0, "theta.vel": theta})
             time.sleep(0.12)
         ROBOT.stop_base()
+        if NAV["on"]:
+            # /nav owns the head and the status message now.
+            set_state(busy=False, x_vel=0.0, theta_vel=0.0)
+            return
         set_state(busy=False, message="已经面向您了" if found else "没有看到您的脸",
                   x_vel=0.0, theta_vel=0.0)
     except Exception as e:
@@ -654,6 +670,12 @@ def worker():
             continue
         if isinstance(intent, dict):
             kind = intent.get("type")
+            # Navigation has already been granted the base and the head.  A
+            # command queued in the tiny window before /nav took effect must
+            # not execute afterwards.
+            if NAV["on"]:
+                emit("robot_api", "command.blocked", reason="nav", kind=kind)
+                continue
             if kind == "head":
                 # ``stop_robot()`` (called before every capture) sets
                 # STOP_EVENT, and nothing else clears it.  Without this the
@@ -685,6 +707,11 @@ def worker():
                 _move_relative(float(intent.get("forward_m", 0.0)),
                                float(intent.get("turn_deg", 0.0)))
                 continue
+            continue
+        # report is read-only, so it stays available during navigation; every
+        # other string intent moves the base or the head.
+        if NAV["on"] and intent != "report":
+            emit("robot_api", "command.blocked", reason="nav", intent=intent)
             continue
         if intent == "report":
             set_state(busy=True, last_intent="report", message="正在读取状态")
@@ -969,10 +996,11 @@ def follow_heartbeat():
 def nav():
     """Enter or leave navigation mode (ROS 2 / Nav2 bridge).
 
-    Entering locks the head at one fixed pose and revokes follow, because
-    RTAB-Map uses the head camera as its only odometry source.  Leaving stops
-    the base and drops the lease.  A supply/thermal fault refuses entry for
-    the same reason as /follow and /velocity.
+    Entering stops the base, drops follow and any queued/in-flight motion
+    command, locks the head at one fixed pose and takes the base lease.  It is
+    exclusive because RTAB-Map uses the head camera as its only odometry
+    source.  Leaving stops the base and drops the lease.  A supply/thermal
+    fault refuses entry for the same reason as /follow and /velocity.
     """
     data = request.get_json(force=True, silent=True) or {}
     on = bool(data.get("on", True))
@@ -985,11 +1013,33 @@ def nav():
             return jsonify({"error": "power/thermal fault",
                             "hardware": hw}), 409
         FOLLOW["on"] = False
-        if VEL.get("owner") == "follow":
-            VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
+        # Entering navigation stops the base *before* the head starts moving:
+        # a queued motion command and an in-flight _move/_look_at_person all
+        # see NAV["on"] and stop driving.  The lease is dropped so a follow
+        # client cannot keep the base alive while the head ramps.
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
+        if ROBOT is not None:
+            try:
+                ROBOT.stop_base()
+            except Exception:
+                pass
         NAV["on"] = True
         NAV["seen"] = time.time()
+        # Granting navigation makes a concurrent stop set NAV off; clearing
+        # the stale latch must not erase *that* stop, so re-check below.
         STOP_EVENT.clear()
+        # Drop anything queued in the window before nav took effect.
+        while True:
+            try:
+                COMMANDS.get_nowait()
+            except queue.Empty:
+                break
+        if not NAV["on"]:
+            STOP_EVENT.set()  # a stop raced in; keep its latch
+            set_state(nav=False, follow=False, busy=False,
+                      x_vel=0.0, theta_vel=0.0, message="已停止")
+            return jsonify({"error": "stopped while entering navigation",
+                            "nav": False}), 409
         # Entering navigation is an explicit mode change: take the head from
         # the tracker/health station, then ramp it to the fixed pose.  Done
         # synchronously so the caller does not start publishing velocities
@@ -999,16 +1049,24 @@ def nav():
             head = _lock_head(NAV_PAN, NAV_TILT)
         except Exception as exc:  # noqa: BLE001 - refuse nav, never half-apply
             NAV["on"] = False
+            try:
+                ROBOT.stop_base()
+            except Exception:
+                pass
             return jsonify({"error": f"head lock failed: "
                                      f"{type(exc).__name__}: {exc}",
                             "nav": False}), 500
-        if head["stopped"]:
+        if head["stopped"] or not NAV["on"]:
             NAV["on"] = False
+            try:
+                ROBOT.stop_base()
+            except Exception:
+                pass
             return jsonify({"error": "stopped during head lock",
                             "nav": False}), 409
         emit("robot_api", "nav.on", head_pan=NAV_PAN, head_tilt=NAV_TILT,
              moved=head["moved"])
-        set_state(nav=True, follow=False,
+        set_state(nav=True, follow=False, busy=False, x_vel=0.0, theta_vel=0.0,
                   message="导航模式：头部已锁定，等待速度指令")
         return jsonify({"ok": True, "nav": True,
                         "head": {"pan": NAV_PAN, "tilt": NAV_TILT,
