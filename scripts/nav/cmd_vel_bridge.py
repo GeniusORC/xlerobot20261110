@@ -54,6 +54,7 @@ import urllib.request
 
 import rclpy
 from geometry_msgs.msg import Twist
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from nav_math import is_stale, twist_to_body
@@ -228,7 +229,9 @@ def main(argv=None) -> int:
     try:
         node = CmdVelBridge(api, args)
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
+        # ExternalShutdownException is how rclpy reports the shutdown requested
+        # by handle_refusal() from inside the timer callback.
         pass
     finally:
         if node is not None:
