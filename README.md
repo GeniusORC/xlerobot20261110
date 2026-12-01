@@ -37,7 +37,8 @@ Four layers with two cross-cutting bands:
 - **Localhost HTTP bus** — `robot_api.py` REST API (`:8090`); localhost-only
   JSON over ports 8080 / 8082 / 8084 / 8086 / 8090.
 - **Service layer** — motion & arms, head tracking + base follow, D455
-  MediaPipe/depth vision, FunASR + edge-tts voice, and ROS 2 Nav2 / RTAB-Map.
+  MediaPipe/depth vision, FunASR + edge-tts voice, and ROS 2 RTAB-Map visual
+  odometry (head-locked; Nav2 planner still gated on base power).
 - **Hardware layer** — differential base, 2 × SO-101 arms, 360° head,
   RealSense D455, mic/speaker (PipeWire AEC) and face display.
 - **Lifecycle (top band)** — systemd user service + `demo_manager` supervisor.
@@ -129,6 +130,36 @@ own TTS from the microphone (~34 dB measured), so the VAD can keep listening
 while it speaks.
 
 Details: `docs/setup.md` sections 26–29.
+
+## Navigation (head-locked, Stage 0 verified)
+
+Navigation is a **separate motion owner**, not part of the companion demo. It is
+split into stages so the robot is never driven by an unverified stack:
+
+```bash
+# Stop the demo first: camera_web owns the D455 exclusively.
+./scripts/stop_demo.sh
+
+# Stage 0: D455 + RTAB-Map visual odometry (no servo power needed)
+source /opt/ros/jazzy/setup.bash
+ros2 launch scripts/nav/launch/odom.launch.py
+
+# Stage 1 (after base power is restored): /cmd_vel -> /nav/velocity
+python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.10
+```
+
+`POST /nav` revokes follow, force-releases the head lease and ramps the head to
+one fixed pose (`navigation.head_pan` / `head_tilt`) **before** returning 200.
+While navigation is on, `/head`, `/follow`, `/velocity` and non-stop `/command`
+intents are refused with 409; `/nav/velocity` is a separate 0.6 s lease so nav
+never appears as "follow". Stop, e-stop, voice "停下" and power/thermal faults
+all clear navigation. The bridge only speaks HTTP: it never opens the servo
+serial ports, so every limit, watchdog and stop path in `robot_api` still
+applies.
+
+Stage 0 currently proves the odometry chain (nodes, TF, ~23–30 Hz colour,
+odom quality 167–201); **loop-closure accuracy and real driving are still
+unverified**. See `scripts/nav/README.md` for the Chinese runbook.
 
 ## PEAR task planner (planning only)
 
