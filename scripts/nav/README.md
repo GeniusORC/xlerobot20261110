@@ -1,10 +1,10 @@
 # 导航（ROS 2 + RTAB-Map + Nav2）— 现场手册
 
 更新：2026-12-01
-状态：**Stage 0 链路 + Stage 1 抬轮实测已真机通过**（D455 + RTAB-Map 视觉里程计
-节点/TF/话题正常，odom quality 167–201；前进/后退/原地转的轮速与方向已实测，
-稳态误差 ≤3%）；**闭环定位精度尚未测量**。舵机总线 2026-12-01 现场
-`bus_health.py` 16/16、约 11.8–12.1 V。下一步是 Stage 2 Nav2 参数。
+状态：**Stage 0 链路、Stage 1 抬轮实测、Stage 2 Nav2 启动冒烟均已通过**
+（D455 + RTAB-Map 视觉里程计正常；前进/后退/原地转轮速误差 ≤3%；Nav2 8 节点
+configure 无 FATAL）；**闭环导航（Stage 3）尚未做，导航目标从未下发过**。
+舵机总线 2026-12-01 现场 `bus_health.py` 16/16、约 11.8–12.1 V。
 对应路线图：`docs/plan_nav2_vla.md` §6。
 
 ---
@@ -212,13 +212,65 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
 
 计划：
 
-1. RTAB-Map 负责 `map → odom → base_link`（**不要再开 AMCL**）；
-2. Nav2 只做规划/控制：`navigation_launch.py` + RTAB-Map 的 `/map`；
-3. 局部 costmap 用深度点云 `voxel_layer`（限高 0.1–1.5 m），不要只用单线激光；
-4. 打开 `nav2_collision_monitor`，速度上限低于 `navigation.max_linear_m_s`；
-5. 按含手臂的实测 footprint 配置，不按轮距。
+## 5. Stage 2：Nav2（脚手架已就位，未闭环）
 
-Nav2 参数文件与 launch 在 Stage 1 通过后再加，避免现在写入未验证的配置。
+参数与 launch 已在 Stage 1 通过后写入，并做过**不带底盘的启动冒烟**：
+
+- `scripts/nav/config/nav2_params.yaml`：8 个 Nav2 节点的完整参数；
+- `scripts/nav/launch/nav2.launch.py`：只拉起 Nav2，D455/TF/RTAB-Map 仍由
+  `odom.launch.py` 负责；
+- `scripts/nav/validate_nav2_config.py`：离线校验（YAML、生命周期节点、
+  速度包络、点云限高、footprint、禁止 AMCL），已纳入 `check.sh`（522 项）。
+
+速度链（没有任何节点直开串口）：
+
+```
+Nav2 controller -> /cmd_vel_nav -> collision_monitor -> /cmd_vel
+   -> cmd_vel_bridge.py -> robot_api /nav/velocity（HTTP，127.0.0.1）
+```
+
+设计要点：
+
+1. RTAB-Map 负责 `map → odom → base_link`，参数里**没有 AMCL**，校验器会拦；
+2. 局部 costmap 用 D455 点云 `voxel_layer`（限高 0.1–1.5 m，`z_voxels=16`，
+   受 VoxelGrid 最多 16 层的硬限制）；全局用 `obstacle_layer` + 静态层；
+3. `collision_monitor` 是最后一道软件停车（点云超时/footprint 逼近即减速），
+   `robot_api` 的 3000 raw 轮速上限、电压温度看门狗、0.6 s 租约仍然生效；
+4. 期望线速度 0.20 m/s（< 导航 0.25 < 轮速上限 ≈0.29），原地转向 0.3 rad/s
+   （≈17°/s，低于 20°/s 包络）；
+5. footprint 是含手臂的保守占位 `±0.45 × ±0.35 m`，**必须真机测量后替换**；
+6. 刻意不加 `velocity_smoother`：停车链路上已经有 collision_monitor +
+   robot_api 两道，再加第三道速度级会让停车语义变难审计。
+
+### 冒烟测试结果（2026-12-01，无 odom、无底盘）
+
+`ros2 launch scripts/nav/launch/nav2.launch.py` 连开 4 轮，修掉了参考参数里
+三个真实坑，现在 8 个节点全部 configure 成功、无 FATAL：
+
+| 问题 | 现象 | 修复 |
+|---|---|---|
+| `bt_loop_duration` 类型 | Nav2 1.3.13 要求整数毫秒，写 0.05 浮点导致 bt_navigator 崩 | 改 `50` |
+| VoxelGrid 层数 | `z_voxels=32` 超过实现上限 16 | `z_resolution=0.08`、`z_voxels=16`（覆盖 1.28 m） |
+| 膨胀半径 | 0.30/0.35 小于 footprint 内切半径 0.36 | 两层都改 `0.42` |
+| polygon 参数名 | 1.3.13 用 `footprint_topic`，旧名 `polygon_topic` 配置失败 | 改 `footprint_topic`，action_type=`approach` |
+
+未启动 `odom.launch.py` 时节点停在 `inactive` 并等 `odom→base_link` TF，
+这是预期依赖顺序；全栈（Stage 3）时 odom 先就绪即可激活。**还没有发过任何
+导航目标，也没有让底盘走过。**
+
+### Stage 2 全栈启动顺序（待真机）
+
+```bash
+./scripts/stop_demo.sh                      # 释放 D455
+source /opt/ros/jazzy/setup.bash
+ros2 launch scripts/nav/launch/odom.launch.py        # 终端 1
+./scripts/start_demo.sh --nav                        # 终端 2
+python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.20
+ros2 launch scripts/nav/launch/nav2.launch.py        # 终端 3
+# 发目标（先在轮子架空或极慢速度下）：
+ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+  "{pose: {header: {frame_id: map}, pose: {position: {x: 0.3, y: 0.0, z: 0.0}}}}"
+```
 
 ---
 
@@ -237,7 +289,7 @@ Nav2 参数文件与 launch 在 Stage 1 通过后再加，避免现在写入未�
 
 ## 7. 明确不做
 
-- 不在头部未锁、或跟踪进程仍在跑时建图；
+- 不在 Stage 2 闭环验证前宣称“能自主导航”；Nav2 参数冒烟通过只代表配置可加载；
 - 不让 Nav2 绕过 `robot_api` 直接驱动舵机；
-- 不在 Stage 0 通过前写 Nav2 参数并宣称“能导航”；
+- 不在头部未锁、或跟踪进程仍在跑时建图；
 - 不把视觉里程计说成“可信轮式里程计”；长距离仍会漂。

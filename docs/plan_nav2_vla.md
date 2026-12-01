@@ -14,7 +14,7 @@
 | 转成 LeRobot 数据集 | 🟡 需要真机录一段真实数据 | 舵机总线未恢复 |
 | 训练 ACT | 🟡 笔记本 CPU 可跑小模型，但需要数据 | 同上 |
 | 机上跑策略 | 🔴 未实现 | 需要真机 + 安全包络验证 |
-| Nav2 / RTAB-Map | 🟡 Stage 0 链路 + Stage 1 抬轮实测已通过，Stage 2–3 未做 | 落地目视确认转向；闭环定位精度待测 |
+| Nav2 / RTAB-Map | 🟡 Stage 0 链路 + Stage 1 抬轮 + Stage 2 启动冒烟已通过，Stage 3 闭环未做 | 落地目视确认转向；闭环定位精度待测 |
 
 没有真机数据之前，任何“已经会做 XX”的说法都不成立。
 
@@ -115,7 +115,7 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 
 ---
 
-## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0 已验证，Stage 1 抬轮已通过）
+## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0/1 已验证，Stage 2 冒烟通过）
 
 现状：底盘**没有可信的轮式里程计**（`docs/setup.md` 明确写了没有可信编码器），
 而 Nav2/SLAM 需要稳定的 `odom -> base_link`。
@@ -190,21 +190,28 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 - **待确认**：+θ 是物理左转还是右转，需要落地目视；若相反，bridge 加
   `--invert-angular`，不改驱动。
 
-### Stage 2–3（Stage 1 已通过，可开始 Stage 2 脚手架）
+### Stage 2–3（Stage 2 脚手架 + 冒烟通过，闭环待真机）
 
 1. ~~Stage 1：抬轮，确认方向、±20% 速度、急停/断桥停车~~ **完成**（断桥停车
    的租约路径仍待一次 kill -9 复测）；
-2. Stage 2：Nav2（`navigation_launch.py` + RTAB-Map `/map`，深度点云
-   `voxel_layer`，`nav2_collision_monitor`）；
-3. Stage 3：闭环导航。
+2. Stage 2 脚手架：`scripts/nav/config/nav2_params.yaml` +
+   `launch/nav2.launch.py` + `validate_nav2_config.py`（离线门禁，522 项）。
+   冒烟中修掉 4 个真实配置坑：`bt_loop_duration` 必须整数毫秒、VoxelGrid
+   `z_voxels ≤ 16`、膨胀半径必须 ≥ footprint 内切半径 0.36 m、collision
+   monitor polygon 用 `footprint_topic`。8 节点 configure 无 FATAL；
+   无 odom 时停在 inactive 等 TF 属预期；
+3. Stage 3 待办：全栈启动（odom → robot_api/bridge → nav2），先架空发
+   `NavigateToPose` 确认转向符号，再落地 3 m × 3 m 闭环；实测含手臂
+   footprint 后替换占位值。
 
 **通过标准**：3 m × 3 m 回到起点误差 < 0.3 m；`/cmd_vel` 0.1 m/s 时实际速度
 ±20% 内（0.05 m/s 档已达 ≤3%）；断网/节点崩溃后底盘 1 s 内停；急停后
 bridge 收到 409 并退出（已验证）。
 
-> 真机验证的诚实边界：Stage 0 链路、锁头、零速桥接和**抬轮轮速/方向/急停**
-> 已验证，但底盘还没有在地面按视觉指令走过——不能写“能导航”。闭环精度、
-> 相机俯仰、含手臂 footprint 仍需实测。
+> 真机验证的诚实边界：Stage 0 链路、锁头、零速桥接、抬轮轮速/方向/急停，
+> 以及 Nav2 节点的配置加载（冒烟）已验证，但底盘还没有在地面按视觉指令
+> 走过、也从未下发过导航目标——不能写“能导航”。闭环精度、相机俯仰、
+> 含手臂 footprint、+θ 物理转向仍需实测。
 
 ---
 
@@ -238,5 +245,6 @@ D435 不需要买：现有 D455 更好。
 3. 实现阶段 B 转换脚本 + 1 个离线测试（合成 episode → 数据集）。
 4. 训练一个最小 ACT，先只做开环评估。
 5. ~~供电已恢复：导航锁头真机到位，抬轮跑 Stage 1（0.05 m/s，误差 ≤3%）~~
-   **2026-12-01 已通过**。下一步：写 Nav2 Stage 2 参数/launch（voxel_layer +
-   collision_monitor），落地目视确认 +θ 转向方向，再做 Stage 3 闭环。
+   **2026-12-01 已通过**。~~Stage 2 Nav2 参数/launch（voxel_layer +
+   collision_monitor）~~ **脚手架与启动冒烟已完成**。下一步：全栈启动做
+   Stage 3，先架空发 NavigateToPose 定转向符号，再落地 3 m × 3 m 闭环。

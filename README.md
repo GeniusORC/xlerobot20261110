@@ -131,7 +131,7 @@ while it speaks.
 
 Details: `docs/setup.md` sections 26–29.
 
-## Navigation (head-locked, Stages 0–1 verified)
+## Navigation (head-locked, Stages 0–2 verified)
 
 Navigation is a **separate motion owner**, not part of the companion demo. It is
 split into stages so the robot is never driven by an unverified stack:
@@ -167,7 +167,12 @@ m/s, and e-stop while moving zeroes the base and makes the bridge exit on 409.
 The STS3215 `Present_Velocity` word is sign-magnitude (bit 15 = direction),
 decoded centrally in `motor_limits.decode_present_velocity()`.
 **Ground-level driving, turn-direction sign-off and loop-closure accuracy are
-still unverified.** See `scripts/nav/README.md` for the Chinese runbook.
+still unverified.** Stage 2 adds a Nav2 parameter file and launch under
+`scripts/nav/` (voxel costmap from the D455 cloud, collision monitor, no AMCL)
+plus an offline validator that is part of `check.sh`; a no-base launch smoke
+test brings all eight Nav2 nodes through configuration without errors. No
+navigation goal has ever been sent. See `scripts/nav/README.md` for the
+Chinese runbook.
 
 ## PEAR task planner (planning only)
 
