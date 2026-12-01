@@ -13,6 +13,8 @@ Endpoints:
   POST /drive     {"x":m/s,"theta":deg/s,"duration":s}  bounded fine positioning
   POST /follow    {"on":true|false}  enable/revoke follow mode (required by /velocity)
   POST /velocity  {"x":..,"theta":..} short-lease continuous following
+  POST /nav       {"on":true|false}   navigation mode (locks head, revokes follow)
+  POST /nav/velocity {"x":..,"theta":..} short-lease nav velocity (Nav2 bridge)
   GET  /health/hardware              supply voltage, servo temperature, limits
   POST /estop                        stop the base and revoke follow
   POST /reset                        motion reset: stop, drop follow, head to eye level
@@ -53,6 +55,7 @@ STATE = {
     "x_vel": 0.0,
     "theta_vel": 0.0,
     "follow": False,
+    "nav": False,
     "updated": time.time(),
 }
 STATE_LOCK = threading.Lock()
@@ -86,6 +89,16 @@ HEAD_REF = {"pan": None, "tilt": None}
 # -63.6 is the eye-level pose measured on 2026-11-16.
 HEAD_EYE_TILT = float(os.environ.get("HEAD_EYE_TILT", CFG["robot"]["head_eye_tilt"]))
 
+# Navigation locks the head: pan 0 is the calibration midpoint the follow law
+# drives toward (base forward), and the tilt is held at one fixed value so the
+# camera extrinsics do not change while RTAB-Map is estimating motion.  Tune
+# both on hardware; the default tilt is the measured eye-level pose, which is
+# the closest known "camera looking forward" value.
+_NAV_CFG = CFG.get("navigation") or {}
+NAV_PAN = float(os.environ.get("NAV_HEAD_PAN", _NAV_CFG.get("head_pan", 0.0)))
+NAV_TILT = float(os.environ.get("NAV_HEAD_TILT",
+                                _NAV_CFG.get("head_tilt", HEAD_EYE_TILT)))
+
 # Single-owner lease for the head: face tracker, health station and teleop can
 # only move the pan/tilt servos while they hold the lease, so two loops can no
 # longer command the same head at once. See head_authority.py for the rules.
@@ -94,7 +107,7 @@ HEAD_AUTHORITY = HeadAuthority()
 # Short-lease velocity command used by continuous following. The base keeps
 # moving only while the health station keeps refreshing this lease. Approaching
 # a person is slower than retreating from one.
-VEL = {"x": 0.0, "theta": 0.0, "lease": 0.0}
+VEL = {"x": 0.0, "theta": 0.0, "lease": 0.0, "owner": None}
 VEL_LIMIT = (-0.22, 0.30)   # forward raised so a normal walk can be followed
 
 # Following is an explicit mode, not just a stream of velocity commands.  The
@@ -103,6 +116,12 @@ VEL_LIMIT = (-0.22, 0.30)   # forward raised so a normal walk can be followed
 # voice "停下" all switch it off, so the follow loop cannot immediately resume
 # driving after the user asked it to stop.
 FOLLOW = {"on": False, "seen": 0.0}
+
+# Navigation is a separate motion mode with the same short lease, so a crashed
+# ROS 2 bridge cannot leave the base driving.  It is mutually exclusive with
+# follow and it owns the head for as long as it is on: the camera must not pan
+# while RTAB-Map is using it as the only odometry source.
+NAV = {"on": False, "seen": 0.0}
 
 # Live supply/thermal telemetry, refreshed by hardware_monitor().  Kept out of
 # STATE on purpose: a sensor poll every 2 s must not keep resetting
@@ -260,18 +279,56 @@ def _set_head(pan=None, tilt=None, dpan=None, dtilt=None, center=False):
     return {"pan": target_pan, "tilt": target_tilt, "moved": moved}
 
 
+def _lock_head(pan=NAV_PAN, tilt=NAV_TILT, steps=80, pause=0.05):
+    """Ramp the head to one fixed pan/tilt and hold it (navigation).
+
+    Deliberately does not re-reference or centre the head the way
+    ``_set_head(center=True)`` does: navigation needs a pose that is known
+    *before* the map is built, and it must not silently change the frame the
+    camera extrinsics are measured in.  ``pan`` 0 is the calibration midpoint
+    that the follow law drives toward, i.e. base-forward on this build.
+    """
+    moved = False
+    for _ in range(steps):
+        if STOP_EVENT.is_set():
+            break
+        pan_now, tilt_now = _read_head()
+        dp = float(np.clip(pan - pan_now, -MAX_STEP, MAX_STEP))
+        dt = float(np.clip(tilt - tilt_now, -MAX_STEP, MAX_STEP))
+        action = {}
+        if abs(dp) > 0.1:
+            action[f"{PAN_MOTOR}.pos"] = float(np.clip(pan_now + dp, *HARD_LIMIT))
+        if abs(dt) > 0.1:
+            action[f"{TILT_MOTOR}.pos"] = float(np.clip(tilt_now + dt,
+                                                        *HARD_LIMIT))
+        if not action:
+            break
+        _rmw(ROBOT.send_action, action)
+        moved = True
+        if pause:
+            time.sleep(pause)
+    return {"pan": pan, "tilt": tilt, "moved": moved,
+            "stopped": STOP_EVENT.is_set()}
+
+
 def _stop():
     STOP_EVENT.set()
     ARM_STOP.set()
     # A human/voice stop is an explicit override: drop any automated head
     # owner so a tracker loop cannot keep moving the head after "停下".
     HEAD_AUTHORITY.force_release()
+    # A stop also ends every motion mode, including navigation.  Without this
+    # the ROS 2 bridge would keep re-leasing /nav/velocity after a voice stop.
+    FOLLOW["on"] = False
+    NAV["on"] = False
+    VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     try:
         ROBOT.stop_base()
     except Exception:
         pass
     emit("robot_api", "motion.stop", reason="command")
-    set_state(busy=False, message="已停止", x_vel=0.0, theta_vel=0.0)
+    set_state(busy=False, follow=False, nav=False,
+              message="已停止", x_vel=0.0, theta_vel=0.0)
 
 
 def _reset_motion():
@@ -284,10 +341,11 @@ def _reset_motion():
     STOP_EVENT.set()
     ARM_STOP.set()
     FOLLOW["on"] = False
-    VEL.update(x=0.0, theta=0.0, lease=0.0)
+    NAV["on"] = False
+    VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     emit("robot_api", "motion.reset")
     HEAD_AUTHORITY.force_release()  # reset owns the head while it ramps it
-    set_state(follow=False, x_vel=0.0, theta_vel=0.0,
+    set_state(follow=False, nav=False, x_vel=0.0, theta_vel=0.0,
               busy=True, message="正在重置")
     try:
         ROBOT.stop_base()
@@ -333,10 +391,15 @@ def _apply_velocity():
     """Apply the leased velocity, or stop when it expires. True if applied."""
     if not VEL["lease"]:
         return False
-    if not FOLLOW["on"] or STOP_EVENT.is_set() or time.time() > VEL["lease"]:
-        reason = ("follow_off" if not FOLLOW["on"] else
+    owner = VEL.get("owner") or "follow"
+    if owner == "nav":
+        live, off_reason = NAV["on"], "nav_off"
+    else:
+        live, off_reason = FOLLOW["on"], "follow_off"
+    if not live or STOP_EVENT.is_set() or time.time() > VEL["lease"]:
+        reason = (off_reason if not live else
                   "estop" if STOP_EVENT.is_set() else "lease_expired")
-        VEL["lease"] = 0.0
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         if get_state().get("x_vel") or get_state().get("theta_vel"):
             set_state(x_vel=0.0, theta_vel=0.0)
         try:
@@ -352,9 +415,25 @@ def _apply_velocity():
         set_state(x_vel=float(VEL["x"]), theta_vel=float(VEL["theta"]))
         return True
     except Exception:
-        VEL["lease"] = 0.0
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         set_state(x_vel=0.0, theta_vel=0.0)
         return False
+
+
+def _clamped_velocity(x, theta):
+    """Apply the wheel-speed cap, logging the first clamp in each 5 s window."""
+    requested = (x, theta)
+    x, theta = motor_limits.clamp_body_velocity(
+        x, theta, CFG["robot"]["wheel_radius_m"], CFG["robot"]["wheelbase_m"])
+    if (x, theta) != requested:
+        now = time.time()
+        if now - _LAST_CLAMP[0] > _LOG_RATE_S:
+            _LAST_CLAMP[0] = now
+            emit("robot_api", "velocity.clamped",
+                 requested=f"{requested[0]:.3f},{requested[1]:.1f}",
+                 applied=f"{x:.3f},{theta:.1f}",
+                 cap=motor_limits.wheel_max_raw())
+    return x, theta
 
 
 def _read_power(bus):
@@ -455,16 +534,16 @@ def hardware_monitor():
                   or get_state().get("x_vel") or get_state().get("theta_vel"))
         if not moving:
             continue
-        VEL["lease"] = 0.0
-        VEL["x"] = VEL["theta"] = 0.0
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         FOLLOW["on"] = False
+        NAV["on"] = False
         emit("robot_api", "motion.stop", level="WARN", reason="hardware",
              detail="; ".join(decision["reasons"]))
         try:
             ROBOT.stop_base()
         except Exception:
             pass
-        set_state(follow=False, x_vel=0.0, theta_vel=0.0,
+        set_state(follow=False, nav=False, x_vel=0.0, theta_vel=0.0,
                   message="供电或温度异常，已停止：" + "；".join(decision["reasons"]))
 
 
@@ -646,6 +725,10 @@ def status():
     # The latch alone is not enough: the voice reply must not promise to
     # follow when nothing is driving.
     out["follow_client"] = (time.time() - FOLLOW["seen"]) < 3.0
+    # Same freshness rule for the ROS 2 navigation bridge.  Without it the
+    # status page cannot tell "nav is on" from "nav is on but nothing drives".
+    out["nav_client"] = (time.time() - NAV["seen"]) < 3.0
+    out["nav_head"] = {"pan": NAV_PAN, "tilt": NAV_TILT}
     with HARDWARE_LOCK:
         out["hardware"] = dict(HARDWARE)
     return jsonify(out)
@@ -668,13 +751,22 @@ def command():
         return jsonify({"error": "unknown intent"}), 400
     if ROBOT is None or not get_state().get("connected"):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    # Navigation owns the base while it is active.  Stop/report are always
+    # allowed (stop must never be blocked); other intents would fight the
+    # planner and the bridge, so they are refused.
+    if NAV["on"] and intent not in ("stop", "report"):
+        return jsonify({"error": "navigation mode is active",
+                        "nav": True}), 409
     if intent == "stop":
         ARM_STOP.set()
         STOP_EVENT.set()
-        # A human stop also ends follow mode; otherwise the follow loop would
-        # refresh the velocity lease 100 ms later and drive on.
+        # A human stop also ends follow/navigation; otherwise the follow loop
+        # or the ROS 2 bridge would refresh the velocity lease 100 ms later and
+        # drive on.
         FOLLOW["on"] = False
-        set_state(follow=False)
+        NAV["on"] = False
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
+        set_state(follow=False, nav=False)
     COMMANDS.put(intent)
     return jsonify({"queued": intent, **get_state()})
 
@@ -708,6 +800,13 @@ def head_set():
     data = request.get_json(force=True, silent=True) or {}
     if ROBOT is None or not get_state().get("connected"):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    # Navigation holds the head at one fixed pose because RTAB-Map uses the
+    # camera as its only odometry source.  A second controller moving pan/tilt
+    # mid-map would change the camera extrinsics; end /nav first.
+    if NAV["on"]:
+        return jsonify({"error": "navigation mode locks the head",
+                        "nav": True, "nav_head": {"pan": NAV_PAN,
+                                                  "tilt": NAV_TILT}}), 409
     # Head ownership: only the lease holder may move the head. Requests that
     # name no owner are treated as manual control. A 409 tells an automated
     # tracker (which keeps its own fails counter) that another owner is active.
@@ -780,6 +879,9 @@ def velocity():
     data = request.get_json(force=True, silent=True) or {}
     if ROBOT is None or not get_state().get("connected"):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    if NAV["on"]:
+        # One motion owner at a time: the navigation bridge owns the base.
+        return jsonify({"error": "navigation mode is active", "nav": True}), 409
     # A supply/thermal fault blocks new motion until the next poll clears it.
     # Otherwise the follow loop would simply re-lease 100 ms after the guard
     # stopped the base and drive on a sagging rail.
@@ -794,8 +896,7 @@ def velocity():
                  reason="; ".join(hw.get("reasons") or []) or "-")
         return jsonify({"error": "power/thermal fault", **hw}), 409
     if data.get("stop"):
-        VEL["lease"] = 0.0
-        VEL["x"] = VEL["theta"] = 0.0
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         COMMANDS.put("stop")
         emit("robot_api", "velocity.clear", source="client")
         return jsonify({"ok": True, "stopped": True})
@@ -808,19 +909,9 @@ def velocity():
     theta = float(np.clip(float(data.get("theta", 0.0)), -25.0, 25.0))
     # Keep both wheel speeds under the configured raw cap by scaling x and
     # theta together, so a capped turn is still a turn, not a crooked drive.
-    requested = (x, theta)
-    x, theta = motor_limits.clamp_body_velocity(
-        x, theta, CFG["robot"]["wheel_radius_m"], CFG["robot"]["wheelbase_m"])
-    if (x, theta) != requested:
-        now = time.time()
-        if now - _LAST_CLAMP[0] > _LOG_RATE_S:
-            _LAST_CLAMP[0] = now
-            emit("robot_api", "velocity.clamped",
-                 requested=f"{requested[0]:.3f},{requested[1]:.1f}",
-                 applied=f"{x:.3f},{theta:.1f}",
-                 cap=motor_limits.wheel_max_raw())
+    x, theta = _clamped_velocity(x, theta)
     STOP_EVENT.clear()
-    VEL.update(x=x, theta=theta, lease=time.time() + 0.6)
+    VEL.update(x=x, theta=theta, lease=time.time() + 0.6, owner="follow")
     return jsonify({"ok": True, "x": x, "theta": theta,
                     "lease_ms": 600})
 
@@ -837,6 +928,8 @@ def follow():
     on = bool(data.get("on", True))
     if on and (ROBOT is None or not get_state().get("connected")):
         return jsonify({"error": "robot not connected", **get_state()}), 503
+    if on and NAV["on"]:
+        return jsonify({"error": "navigation mode is active", "nav": True}), 409
     if on:
         with HARDWARE_LOCK:
             hw = dict(HARDWARE)
@@ -848,8 +941,7 @@ def follow():
     if on:
         STOP_EVENT.clear()
     else:
-        VEL["lease"] = 0.0
-        VEL["x"] = VEL["theta"] = 0.0
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         if ROBOT is not None:
             try:
                 ROBOT.stop_base()
@@ -873,15 +965,113 @@ def follow_heartbeat():
     return jsonify({"ok": True, "follow": FOLLOW["on"]})
 
 
+@app.post("/nav")
+def nav():
+    """Enter or leave navigation mode (ROS 2 / Nav2 bridge).
+
+    Entering locks the head at one fixed pose and revokes follow, because
+    RTAB-Map uses the head camera as its only odometry source.  Leaving stops
+    the base and drops the lease.  A supply/thermal fault refuses entry for
+    the same reason as /follow and /velocity.
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    on = bool(data.get("on", True))
+    if on and (ROBOT is None or not get_state().get("connected")):
+        return jsonify({"error": "robot not connected", **get_state()}), 503
+    if on:
+        with HARDWARE_LOCK:
+            hw = dict(HARDWARE)
+        if hw.get("action") == "stop":
+            return jsonify({"error": "power/thermal fault",
+                            "hardware": hw}), 409
+        FOLLOW["on"] = False
+        if VEL.get("owner") == "follow":
+            VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
+        NAV["on"] = True
+        NAV["seen"] = time.time()
+        STOP_EVENT.clear()
+        # Entering navigation is an explicit mode change: take the head from
+        # the tracker/health station, then ramp it to the fixed pose.  Done
+        # synchronously so the caller does not start publishing velocities
+        # while the camera is still moving (that would corrupt odometry).
+        HEAD_AUTHORITY.force_release()
+        try:
+            head = _lock_head(NAV_PAN, NAV_TILT)
+        except Exception as exc:  # noqa: BLE001 - refuse nav, never half-apply
+            NAV["on"] = False
+            return jsonify({"error": f"head lock failed: "
+                                     f"{type(exc).__name__}: {exc}",
+                            "nav": False}), 500
+        if head["stopped"]:
+            NAV["on"] = False
+            return jsonify({"error": "stopped during head lock",
+                            "nav": False}), 409
+        emit("robot_api", "nav.on", head_pan=NAV_PAN, head_tilt=NAV_TILT,
+             moved=head["moved"])
+        set_state(nav=True, follow=False,
+                  message="导航模式：头部已锁定，等待速度指令")
+        return jsonify({"ok": True, "nav": True,
+                        "head": {"pan": NAV_PAN, "tilt": NAV_TILT,
+                                 "locked": True}})
+
+    NAV["on"] = False
+    if VEL.get("owner") == "nav":
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
+    if ROBOT is not None:
+        try:
+            ROBOT.stop_base()
+        except Exception:
+            pass
+    emit("robot_api", "nav.off")
+    set_state(nav=False, follow=False, x_vel=0.0, theta_vel=0.0,
+              message="导航模式已关闭")
+    return jsonify({"ok": True, "nav": False})
+
+
+@app.post("/nav/velocity")
+def nav_velocity():
+    """Short-lease velocity for the navigation bridge (Nav2 /cmd_vel).
+
+    Separate from /velocity so a follow client and the planner can never drive
+    at the same time, and so "navigation" does not show up as "follow" in
+    /status and the voice replies.  Same 0.6 s lease: stop posting and the
+    base stops.
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    if ROBOT is None or not get_state().get("connected"):
+        return jsonify({"error": "robot not connected", **get_state()}), 503
+    if not NAV["on"]:
+        return jsonify({"error": "navigation is off", "nav": False}), 409
+    if STOP_EVENT.is_set():
+        return jsonify({"error": "stopped", "nav": True}), 409
+    with HARDWARE_LOCK:
+        hw = dict(HARDWARE)
+    if hw.get("action") == "stop":
+        now = time.time()
+        if now - _LAST_BLOCK[0] > _LOG_RATE_S:
+            _LAST_BLOCK[0] = now
+            emit("robot_api", "nav.blocked", level="WARN",
+                 action=hw.get("action"),
+                 reason="; ".join(hw.get("reasons") or []) or "-")
+        return jsonify({"error": "power/thermal fault", **hw}), 409
+    x = float(np.clip(float(data.get("x", 0.0)), *VEL_LIMIT))
+    theta = float(np.clip(float(data.get("theta", 0.0)), -25.0, 25.0))
+    x, theta = _clamped_velocity(x, theta)
+    now = time.time()
+    NAV["seen"] = now
+    VEL.update(x=x, theta=theta, lease=now + 0.6, owner="nav")
+    return jsonify({"ok": True, "x": x, "theta": theta, "lease_ms": 600})
+
+
 @app.post("/estop")
 def estop():
     emit("robot_api", "estop", level="WARN", source="http")
     ARM_STOP.set()
     STOP_EVENT.set()
     FOLLOW["on"] = False
-    set_state(follow=False)
-    VEL["lease"] = 0.0
-    VEL["x"] = VEL["theta"] = 0.0
+    NAV["on"] = False
+    set_state(follow=False, nav=False)
+    VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     if ROBOT is not None:
         try:
             ROBOT.stop_base()

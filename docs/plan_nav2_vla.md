@@ -14,7 +14,7 @@
 | 转成 LeRobot 数据集 | 🟡 需要真机录一段真实数据 | 舵机总线未恢复 |
 | 训练 ACT | 🟡 笔记本 CPU 可跑小模型，但需要数据 | 同上 |
 | 机上跑策略 | 🔴 未实现 | 需要真机 + 安全包络验证 |
-| Nav2 / RTAB-Map | 🔴 未实现 | **没有可信的轮式里程计**；需要 ROS 2 + 视觉里程计 |
+| Nav2 / RTAB-Map | 🟡 Stage 0 链路已通，Stage 1–3 未做 | 底盘供电；视觉里程计精度待测 |
 
 没有真机数据之前，任何“已经会做 XX”的说法都不成立。
 
@@ -115,7 +115,7 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 
 ---
 
-## 6. 阶段 E：Nav2 / RTAB-Map（最大阻塞）
+## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0 已真机验证，Stage 1 待供电）
 
 现状：底盘**没有可信的轮式里程计**（`docs/setup.md` 明确写了没有可信编码器），
 而 Nav2/SLAM 需要稳定的 `odom -> base_link`。
@@ -124,24 +124,61 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 
 | 路径 | 需要 | 代价 |
 |---|---|---|
-| A. 视觉里程计 | D455 + RTAB-Map（RGB-D odometry） | 免费，但 CPU 占用高、弱纹理易漂 |
+| A. 视觉里程计（已选） | D455 + RTAB-Map（RGB-D odometry） | 免费，但 CPU 占用高、弱纹理易漂 |
 | B. 轮式编码器 | 换带编码器的轮组 / 加外部编码器 | 硬件成本 + 驱动改动 |
 
-建议顺序：先做 **A 的离线建图**（手持/推着机器人走一圈），确认 D455 的
-RGB-D odometry 在室内可用；再考虑上 Nav2。
+### 已定架构
 
-接口设计（未实现）：
+- **RTAB-Map 独占 `map -> odom -> base_link`**，Nav2 只负责规划/控制；
+  **不再同时开 AMCL**（两个定位源会互相覆盖 TF）。
+- **导航时锁头**（用户 2026-12-01 决定）：D455 装在 360° 头部上，而
+  RTAB-Map 把相机当唯一里程计来源；头部一动，`camera_link -> base_link`
+  就变，视觉里程计会把“转头”误判成“底盘运动”。因此：
+  - `POST /nav {"on": true}` 先关闭 follow、强制释放头部租约，
+    再**同步**把头部 ramp 到固定位姿（`navigation.head_pan=0.0`、
+    `navigation.head_tilt=-63.6`，后者需真机确认）并锁住；
+  - 导航期间 `POST /head` 一律 409；`/follow`、`/velocity`、非 stop 的
+    `/command` 也 409，保证**同一时刻只有一个运动所有者**；
+  - `/nav` 返回 200 表示头部已到位，bridge 之后才开始发速度。
+- **速度通道独立**：ROS 2 `/cmd_vel` → `nav/cmd_vel_bridge.py` →
+  `POST /nav/velocity`（0.6 s 租约、m/s + deg/s）。故意不复用 `/velocity`，
+  这样“导航”不会在 `/status` 和语音里显示成“跟人”。
+- **不允许绕过安全包络**：bridge 只走 HTTP，串口与限幅仍由 `robot_api`
+  独占；轮速 3000 raw 上限（≈0.29 m/s）照旧生效。
 
-```
-ROS 2 /cmd_vel  ->  bridge node  ->  POST :8090/velocity  (lease 0.6 s)
-ROS 2 /odom     <-  RTAB-Map     <-  D455
-```
+### 已实现（未提交前先记录）
 
-安全：bridge 必须复用 `robot_api` 的限幅与看门狗，**不能**直接开串口；
-Nav2 的速度上限要低于 `wheel_max_raw_speed` 对应的 0.29 m/s。
+| 文件 | 作用 |
+|---|---|
+| `scripts/nav/launch/odom.launch.py` | D455（640×480×30、对齐深度、点云、IMU）+ 静态 TF + RTAB-Map 里程计/SLAM（headless）。角度参数按**度**输入、launch 内转**弧度**。 |
+| `scripts/nav/cmd_vel_bridge.py` | `/cmd_vel` → `/nav/velocity`，10 Hz，限速，指令超时发 0，连续 3 次拒绝后退出，退出时 `/nav off`。 |
+| `scripts/nav/nav_math.py` | 纯函数：Twist→(m/s, deg/s)、限幅、指令超时；离线 harness 覆盖。 |
+| `scripts/robot_api.py` | `NAV` 状态、`/nav`、`/nav/velocity`、`_lock_head`、owner-aware 速度、409 互斥、status `nav`/`nav_client`/`nav_head`。 |
+| `scripts/nav/README.md` | 中文现场手册（锁头策略、Stage 0/1 命令、验收、相机冲突）。 |
 
-**通过标准**：在 3 m × 3 m 空地建图，回到起点误差 < 0.3 m；`/cmd_vel` 0.1 m/s
-时底盘实际速度在 ±20 % 内；断网/节点崩溃后底盘 1 s 内停。
+### Stage 0 结果（真实 D455，2026-12-01）
+
+- 节点全部起来：`/camera/camera`、`/rtabmap/rgbd_odometry`、`/rtabmap/rtabmap`、
+  静态 TF。
+- 彩色 ~23–30 Hz；RTAB-Map odometry quality 167–201，std dev ~2–4 mm；
+  `odom -> base_link` TF 存在；建图 1 Hz。
+- **尚未做闭环误差测量**（需人推着走 3 m × 3 m 闭环），所以只能写
+  “里程计链路可用”，不能写“建图精度达标”。
+- Stage 0 不需要舵机供电：头保持不动（或手拿相机），先验证 RGB-D。
+
+### Stage 1–3（待舵机供电恢复）
+
+1. Stage 1：抬轮，`cmd_vel_bridge --max-linear 0.10`，确认方向、±20% 速度、
+   急停/断桥停车；
+2. Stage 2：Nav2（`navigation_launch.py` + RTAB-Map `/map`，深度点云
+   `voxel_layer`，`nav2_collision_monitor`），参数等 Stage 1 通过后再写；
+3. Stage 3：闭环导航。
+
+**通过标准**：3 m × 3 m 回到起点误差 < 0.3 m；`/cmd_vel` 0.1 m/s 时实际速度
+±20% 内；断网/节点崩溃后底盘 1 s 内停；急停后 bridge 收到 409 并退出。
+
+> 真机验证前的诚实边界：以上只是 **Stage 0 链路打通**，不是“能导航”。
+> 头部固定位姿、相机俯仰、底盘 footprint 都还需要实测。
 
 ---
 
@@ -174,4 +211,5 @@ D435 不需要买：现有 D455 更好。
 2. 录 1 段 30 s 真实演示，`validate_episode()` 通过。
 3. 实现阶段 B 转换脚本 + 1 个离线测试（合成 episode → 数据集）。
 4. 训练一个最小 ACT，先只做开环评估。
-5. 视觉里程计离线验证通过后，再讨论 Nav2。
+5. 舵机供电恢复后：先确认导航锁头真机到位，再跑 Stage 1（抬轮 0.1 m/s）；
+   通过后才写 Nav2 参数（Stage 2）。

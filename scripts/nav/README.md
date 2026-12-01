@@ -1,0 +1,192 @@
+# 导航（ROS 2 + RTAB-Map + Nav2）— 现场手册
+
+更新：2026-12-01
+状态：**Stage 0 链路已真机打通**（D455 + RTAB-Map 视觉里程计节点/TF/话题正常，
+odom quality 167–201）；**闭环精度尚未测量**，Stage 1–3 仍待底盘供电。
+对应路线图：`docs/plan_nav2_vla.md` §6。
+
+---
+
+## 0. 已定策略：导航时锁头
+
+D455 装在 360° 头部上，而 RTAB-Map 把**相机**当作唯一的里程计来源。
+如果导航时头部还在跟随/扫视，`camera_link → base_link` 一直在变，
+视觉里程计会把“头部转动”误当成“底盘运动”。
+
+因此导航模式（`POST /nav {"on": true}`）会：
+
+1. 关闭 follow（`FOLLOW on=false`）；
+2. 强制释放头部租约（face / health / teleop 都不能再抢）；
+3. 把头部**同步** ramp 到固定位姿并锁住：
+   - `navigation.head_pan`（默认 `0.0`，跟随律里的“正前方”）；
+   - `navigation.head_tilt`（默认 `-63.6`，已测的平视位姿；**需在真机确认**）；
+4. 在导航模式下，`POST /head` 一律返回 409，直到 `POST /nav {"on": false}`。
+
+锁头是**模式**，不是建议：`/nav` 返回 200 时头部已经到位，bridge 才会开始发速度。
+语音“停下”、页面急停、`/estop` 都会同时关闭导航并清空速度租约。
+
+> 启动导航前仍应停掉 `head_track`（跟随/头部跟踪进程），
+> 锁头只是最后一道保险，不是让两个控制器同时跑的许可。
+
+---
+
+## 1. 文件
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/nav/launch/odom.launch.py` | D455 + 静态 TF + RTAB-Map 视觉里程计（不控制底盘） |
+| `scripts/nav/cmd_vel_bridge.py` | ROS 2 `/cmd_vel` → `robot_api /nav/velocity`，带租约与限速 |
+| `scripts/nav/nav_math.py` | 纯函数：Twist→(m/s, deg/s)、限幅、指令超时（离线可测） |
+| `scripts/robot_api.py` | `POST /nav`、`POST /nav/velocity`、锁头、409 互斥 |
+
+---
+
+## 2. 前置条件
+
+```bash
+# 1) 停掉演示栈：camera_web 独占 D455，ROS 驱动打不开同一个设备
+./scripts/stop_demo.sh
+
+# 2) 确认相机在
+lsusb | grep -i "RealSense"
+rs-enumerate-devices 2>/dev/null | head    # 可选
+
+# 3) 确认相机没有被占用
+fuser -v /dev/video0 2>/dev/null
+```
+
+导航与健康站**不能同时**运行：健康站也假设底盘固定。
+
+---
+
+## 3. Stage 0：只验证视觉里程计（不需要底盘供电）
+
+```bash
+source /opt/ros/jazzy/setup.bash
+
+ros2 launch scripts/nav/launch/odom.launch.py \
+  database_path:=$HOME/.ros/xlerobot_stage0.db
+```
+
+另开一个终端检查：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+
+ros2 topic hz /camera/camera/color/image_raw          # ~30 Hz
+ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
+ros2 topic hz /odom                                   # 视觉里程计输出
+ros2 run tf2_ros tf2_echo odom base_link              # 位姿
+ros2 run tf2_ros tf2_echo map base_link
+```
+
+### 采集（人推着机器人，或手拿相机）
+
+1. 从起点开始，让相机看到有纹理的地面/墙面；
+2. 走一个 **3 m × 3 m 的闭环**，回到起点，速度慢（< 0.3 m/s）；
+3. 在 RTAB-Map 日志里确认发生回环闭合（`Loop closure detected`）；
+4. 观察 `map → base_link` 的平移。
+
+### 通过标准
+
+| 项 | 期望 |
+|---|---|
+| 图像/深度/IMU | 稳定 30 Hz，无大段丢帧 |
+| `/odom` | 连续、无跳变；静止时漂移小 |
+| 回环闭合 | 走完一圈后日志出现 loop closure |
+| 回到起点误差 | **< 0.3 m**（`map → base_link` 平移） |
+| CPU | RTAB-Map + 驱动不超过机器可承受范围（`top` 观察） |
+
+> 2026-12-01 已完成的只是**链路 smoke test**：节点/话题/TF 正常、彩色约
+> 23–30 Hz、odom quality 167–201、std dev 约 2–4 mm。**闭环误差还没测**，
+> 所以现在不能写“建图精度达标”；上面这张表仍然要人推着走完一圈才算数。
+> 注意：停 launch 时 RealSense 驱动偶发在退出阶段 segfault（librealsense
+> 已知问题），只要 `pgrep -af "realsense|rtabmap"` 为空、`/odom` 不再发布即可。
+
+不通过时先查：纹理太少、速度太快、深度对齐失败、头部未锁（Stage 0 没有 `/nav`，
+所以**不要让头动**——把头部保持不动，或直接手拿相机）。
+
+### 已知限制
+
+- D455 最小深度约 0.4 m，近处盲区；导航速度必须低。
+- 没有轮式编码器：尺度完全来自深度，长走廊会漂；靠回环闭合修正。
+- 未启用 IMU 融合；Stage 0 先验证纯 RGB-D，再决定是否加 `imu_topic`。
+
+---
+
+## 4. Stage 1：`/cmd_vel` bridge（需要底盘供电）
+
+> 先恢复舵机供电（`docs/RUNBOOK_ONSITE.md` §0b），确认
+> `scripts/bus_health.py` 16/16、`/health/hardware` 的 `limits.count=16`。
+
+```bash
+# 终端 A：底盘服务
+FOLLOW=0 ./scripts/start_demo.sh
+
+# 终端 B：里程计
+source /opt/ros/jazzy/setup.bash
+ros2 launch scripts/nav/launch/odom.launch.py
+
+# 终端 C：bridge（先给 0.1 m/s 的小速度）
+source /opt/ros/jazzy/setup.bash
+python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.10
+
+# 终端 D：手动发速度
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
+  "{linear: {x: 0.05}, angular: {z: 0.0}}"
+```
+
+停止发速度 0.5 s 后，bridge 会主动发 0；即使 bridge 崩溃，`robot_api` 的
+0.6 s 租约也会停车。
+
+### 通过标准
+
+- `curl -s :8090/status` 中 `nav=true`、`follow=false`、`nav_client=true`；
+- 0.1 m/s 指令下实际速度在 ±20%；
+- 方向正确；若转向相反，加 `--invert-angular`（**先在抬轮状态验证**）；
+- 触发页面急停 / `curl -X POST :8090/estop` 后，bridge 收到 409 并退出，
+  底盘不能自行恢复；
+- 杀掉 bridge（Ctrl-C / `kill -9`）后 1 s 内停车。
+
+### 安全边界
+
+- bridge 只走 HTTP，**绝不直接开串口**；
+- `robot_api` 仍然执行力矩/加速度限幅、轮速 3000 raw 上限、电压/温度看门狗；
+- `navigation.max_linear_m_s` 默认 0.25，低于 0.29 m/s 的轮速上限；
+- 页面急停、语音“停下”、`/estop` 三条通道都能撤销。
+
+---
+
+## 5. Stage 2：Nav2（尚未实现）
+
+计划：
+
+1. RTAB-Map 负责 `map → odom → base_link`（**不要再开 AMCL**）；
+2. Nav2 只做规划/控制：`navigation_launch.py` + RTAB-Map 的 `/map`；
+3. 局部 costmap 用深度点云 `voxel_layer`（限高 0.1–1.5 m），不要只用单线激光；
+4. 打开 `nav2_collision_monitor`，速度上限低于 `navigation.max_linear_m_s`；
+5. 按含手臂的实测 footprint 配置，不按轮距。
+
+Nav2 参数文件与 launch 在 Stage 1 通过后再加，避免现在写入未验证的配置。
+
+---
+
+## 6. 需要真机测量 / 确认的值
+
+| 值 | 现在 | 怎么测 |
+|---|---|---|
+| `navigation.head_tilt` | `-63.6`（平视） | 锁头后看画面：应能看到 0.5–3 m 前方地面与障碍 |
+| `camera_pitch_deg` | `0.0` | 锁头后用水平仪/标定板测相机俯仰；Stage 1 前必须填 |
+| `camera_z_m` | `1.05` | 卷尺量 D455 光心高度 |
+| `camera_y_m` / `x_m` | `0.0` | 光心相对底盘中心的前后/左右偏移 |
+| 底盘 footprint | 未测 | 含手臂的最外沿 |
+| `--invert-angular` | 未定 | 抬轮发 +z，确认左转 |
+
+---
+
+## 7. 明确不做
+
+- 不在头部未锁、或跟踪进程仍在跑时建图；
+- 不让 Nav2 绕过 `robot_api` 直接驱动舵机；
+- 不在 Stage 0 通过前写 Nav2 参数并宣称“能导航”；
+- 不把视觉里程计说成“可信轮式里程计”；长距离仍会漂。

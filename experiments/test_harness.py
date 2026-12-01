@@ -2158,6 +2158,44 @@ def test_log_events():
     return all(good)
 
 
+def test_nav_math():
+    """Twist -> robot_api conversion used by the ROS 2 navigation bridge."""
+    import math
+
+    sys.path.insert(0, str(ROOT / "scripts" / "nav"))
+    import nav_math as nm
+    from config_loader import CFG
+
+    good = []
+    good.append(check("nav forward", nm.twist_to_body(0.1, 0.0), (0.1, 0.0)))
+    good.append(check("nav clamps linear", nm.twist_to_body(0.9, 0.0), (0.25, 0.0)))
+    good.append(check("nav clamps reverse",
+                      nm.twist_to_body(-0.9, 0.0), (-0.25, 0.0)))
+    good.append(check("nav rad to deg",
+                      nm.twist_to_body(0.0, math.radians(10.0))[1], 10.0))
+    good.append(check("nav clamps angular",
+                      nm.twist_to_body(0.0, math.radians(90.0))[1], 20.0))
+    good.append(check("nav inverts angular",
+                      nm.twist_to_body(0.0, math.radians(10.0),
+                                       invert_angular=True)[1], -10.0))
+    good.append(check("nav custom caps",
+                      nm.twist_to_body(1.0, math.radians(60.0),
+                                       max_linear=0.1, max_angular_deg=5.0),
+                      (0.1, 5.0)))
+    good.append(check("nav stale none", nm.is_stale(None, 100.0), True))
+    good.append(check("nav not stale", nm.is_stale(100.0, 100.4), False))
+    good.append(check("nav stale", nm.is_stale(100.0, 100.6), True))
+
+    nav = CFG.get("navigation") or {}
+    good.append(check("nav config present", bool(nav), True))
+    good.append(check("nav head pan", float(nav.get("head_pan", -1)), 0.0))
+    good.append(check("nav speed below wheel cap",
+                      0 < float(nav.get("max_linear_m_s", 1)) <= 0.29, True))
+    good.append(check("nav camera height",
+                      float(nav.get("camera_z_m", 0)), 1.05))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -2177,7 +2215,8 @@ def main():
                test_motor_limits(),
                test_bus_health(),
                test_demo_record(),
-               test_log_events()]
+               test_log_events(),
+               test_nav_math()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 
