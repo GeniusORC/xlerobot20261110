@@ -1968,6 +1968,20 @@ def test_motor_limits():
         raised = True
     good.append(check("clamp rejects bad radius", raised, True))
 
+    # STS3215 feedback is sign-magnitude: bit 15 is the direction, so a
+    # reverse spin reads as 0x80C8 (200 steps/s backwards), not 32968.
+    good.append(check("velocity zero", ml.decode_present_velocity(0), 0))
+    good.append(check("velocity forward", ml.decode_present_velocity(500), 500))
+    good.append(check("velocity reverse", ml.decode_present_velocity(0x81F4), -500))
+    good.append(check("velocity reverse 0x80C8",
+                      ml.decode_present_velocity(0x80C8), -200))
+    good.append(check("velocity full scale",
+                      ml.decode_present_velocity(0xFFFF), -32767))
+    good.append(check("steps to m/s",
+                      round(ml.wheel_steps_to_m_s(513, 0.0635), 4), 0.05))
+    good.append(check("steps to m/s reverse",
+                      round(ml.wheel_steps_to_m_s(-513, 0.0635), 4), -0.05))
+
     class FakeBus:
         def __init__(self, motors, fail=()):
             self.motors = {name: None for name in motors}

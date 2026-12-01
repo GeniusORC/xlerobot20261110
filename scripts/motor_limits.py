@@ -51,6 +51,28 @@ ROLE_LIMITS = {
 STEPS_PER_REV = 4096.0
 DEG_PER_REV = 360.0
 
+#: STS3215 stores speed feedback as sign-magnitude: bit 15 is the direction,
+#: the low 15 bits are the magnitude in steps/s.
+SIGN_BIT = 15
+
+
+def decode_present_velocity(word: int) -> int:
+    """Decode a raw ``Present_Velocity`` word into signed steps/s.
+
+    A direct packet-handler read returns the unsigned 16-bit word, so reverse
+    motion comes back as e.g. 0x80C8 (200 steps/s backwards).  LeRobot's own
+    tables.py declares the same sign bit for this register.
+    """
+    word = int(word)
+    magnitude = word & ((1 << SIGN_BIT) - 1)
+    return -magnitude if word & (1 << SIGN_BIT) else magnitude
+
+
+def wheel_steps_to_m_s(steps_per_s: float, wheel_radius: float) -> float:
+    """Convert wheel speed feedback (steps/s) into body linear speed (m/s)."""
+    return (float(steps_per_s) / STEPS_PER_REV
+            * 2.0 * math.pi * float(wheel_radius))
+
 #: Wheel command cap in raw speed units.  3000 ≈ 264 deg/s ≈ 0.29 m/s on the
 #: 0.0635 m wheels, matching Pro's ``WHEEL_MAX_RAW_SPEED``.
 DEFAULT_WHEEL_MAX_RAW = 3000

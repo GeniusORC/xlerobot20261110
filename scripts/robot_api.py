@@ -718,9 +718,15 @@ def worker():
             try:
                 vel = _rmw(ROBOT.bus2.sync_read, "Present_Velocity",
                            ROBOT.base_motors, normalize=False)
+                # LeRobot already decodes the sign-magnitude encoding, so these
+                # are steps/s.  Convert to the body frame before publishing:
+                # raw counts must never be written to x_vel/theta_vel (m/s).
+                body = ROBOT._wheel_raw_to_body(
+                    int(vel.get("base_left_wheel", 0)),
+                    int(vel.get("base_right_wheel", 0)))
                 set_state(busy=False, message="报告完成",
-                          x_vel=float(vel.get("base_left_wheel", 0)),
-                          theta_vel=float(vel.get("base_right_wheel", 0)))
+                          x_vel=round(float(body["x.vel"]), 4),
+                          theta_vel=round(float(body["theta.vel"]), 2))
             except Exception as e:
                 set_state(busy=False, message=f"读取失败: {e}")
             continue
@@ -1128,7 +1134,8 @@ def estop():
     STOP_EVENT.set()
     FOLLOW["on"] = False
     NAV["on"] = False
-    set_state(follow=False, nav=False)
+    set_state(follow=False, nav=False, x_vel=0.0, theta_vel=0.0,
+              busy=False, message="急停已触发")
     VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     if ROBOT is not None:
         try:
@@ -1166,6 +1173,7 @@ REG = {
     "Goal_Position": (42, 2),
     "Lock": (55, 1),
     "Present_Position": (56, 2),
+    "Present_Velocity": (58, 2),
     "Present_Load": (60, 2),
     "Present_Voltage": (62, 1),
     "Present_Temperature": (63, 1),
@@ -1195,7 +1203,15 @@ def _raw_read(bus, mid, reg):
         raise IOError(pk.getTxRxResult(comm))
     if bus._is_error(err):
         raise IOError(pk.getRxPacketError(err))
-    return int(val)
+    val = int(val)
+    # STS3215 encodes Present_Velocity as sign-magnitude: bit 15 is the
+    # direction, bits 0-14 are the magnitude in steps/s (LeRobot's own
+    # tables.py lists the same encoding bit).  The packet handler returns the
+    # raw word, so reverse motion reads as ~0x80C8 without this and would look
+    # like a 3 m/s free spin.
+    if reg == "Present_Velocity":
+        val = motor_limits.decode_present_velocity(val)
+    return val
 
 
 def _raw_write(bus, mid, reg, value):
@@ -1245,8 +1261,8 @@ def motor_read(bus_n, mid):
         return jsonify({"error": str(e)}), 400
     data = {"bus": bus_n, "id": mid, "name": _motor_names(bus).get(mid)}
     for reg in ("Present_Position", "Goal_Position", "Present_Load",
-                "Present_Voltage", "Present_Temperature", "Moving",
-                "Torque_Enable", "Operating_Mode"):
+                "Present_Velocity", "Present_Voltage", "Present_Temperature",
+                "Moving", "Torque_Enable", "Operating_Mode"):
         try:
             data[reg] = _rmw(_raw_read, bus, mid, reg)
         except Exception as e:
@@ -1260,6 +1276,14 @@ def motor_read(bus_n, mid):
         data["load_pct"] = round(-pct if load & 0x400 else pct, 1)
     if data.get("Present_Voltage") is not None:
         data["voltage_v"] = round(data["Present_Voltage"] * 0.1, 1)
+    # Signed wheel speed for a Stage 1 / direction check.  The servo reports
+    # steps/s; convert with the same 4096 steps/rev the command path uses.
+    # Left/right signs are as the servo sees them, so a straight forward
+    # command shows opposite signs because the motors are mounted mirrored.
+    if (data.get("Present_Velocity") is not None
+            and data.get("name") in ("base_left_wheel", "base_right_wheel")):
+        data["velocity_m_s"] = round(motor_limits.wheel_steps_to_m_s(
+            data["Present_Velocity"], CFG["robot"]["wheel_radius_m"]), 4)
     return jsonify(data)
 
 
