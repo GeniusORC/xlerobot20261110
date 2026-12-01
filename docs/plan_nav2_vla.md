@@ -166,6 +166,14 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
   “里程计链路可用”，不能写“建图精度达标”。
 - Stage 0 不需要舵机供电：头保持不动（或手拿相机），先验证 RGB-D。
 
+### 锁头真机验证（2026-12-01）
+
+- 总线恢复后实测：pan **23.1 → 0.46**、tilt **-36.2 → -62.5**（目标 0 / -63.6），
+  `/nav` 同步 ramp 耗时约 **4.1 s**；期间 `/head` 返回 409，`/nav off` 后头部
+  保持在锁定位姿。
+- 因此 `cmd_vel_bridge` 的 `/nav` 请求单独用 `--nav-timeout`（默认 20 s），
+  不能沿用 `/nav/velocity` 的 0.4 s 超时。
+
 ### Stage 1–3（供电已恢复，待抬轮验证）
 
 1. Stage 1：抬轮，`cmd_vel_bridge --max-linear 0.10`，确认方向、±20% 速度、

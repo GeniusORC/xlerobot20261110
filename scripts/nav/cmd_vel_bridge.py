@@ -15,8 +15,10 @@ Behaviour
 * On start it POSTs ``/follow {"on": false}`` and ``/nav {"on": true}``.  The
   latter revokes follow, force-releases the head and ramps it to the fixed
   navigation pose (``navigation.head_pan`` / ``head_tilt`` in ``config.yaml``).
-  From then on ``/head`` is refused until navigation ends, because RTAB-Map is
-  using that camera as its only odometry source.
+  The ramp is synchronous and can take a few seconds, so ``/nav`` uses
+  ``--nav-timeout`` (not the 0.4 s velocity timeout).  From then on ``/head``
+  is refused until navigation ends, because RTAB-Map is using that camera as
+  its only odometry source.
 * Every timer tick it sends the latest ``/cmd_vel`` converted to m/s + deg/s.
   If no command arrived within ``--cmd-timeout`` it sends zero, so the base
   stops immediately rather than at the end of the 0.6 s lease.
@@ -67,7 +69,7 @@ class RobotApi:
         self.base_url = base_url.rstrip("/")
         self.timeout = float(timeout)
 
-    def _request(self, method: str, path: str, payload=None):
+    def _request(self, method: str, path: str, payload=None, timeout=None):
         data = None
         headers = {}
         if payload is not None:
@@ -75,15 +77,16 @@ class RobotApi:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base_url + path, data=data,
                                      headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        with urllib.request.urlopen(
+                req, timeout=self.timeout if timeout is None else timeout) as resp:
             body = resp.read()
             return resp.status, (json.loads(body) if body else {})
 
-    def get(self, path: str):
-        return self._request("GET", path)
+    def get(self, path: str, timeout=None):
+        return self._request("GET", path, timeout=timeout)
 
-    def post(self, path: str, payload=None):
-        return self._request("POST", path, payload or {})
+    def post(self, path: str, payload=None, timeout=None):
+        return self._request("POST", path, payload or {}, timeout=timeout)
 
     def wait_connected(self, timeout_s: float = 15.0) -> bool:
         deadline = time.monotonic() + timeout_s
@@ -201,12 +204,16 @@ def main(argv=None) -> int:
                     help="flip theta if a hardware test shows it turns the wrong way")
     ap.add_argument("--max-refusals", type=int, default=3,
                     help="consecutive 409/503 replies before exiting")
+    ap.add_argument("--nav-timeout", type=float, default=20.0,
+                    help="seconds to wait for /nav to finish the head ramp")
     args = ap.parse_args(argv)
 
     if args.max_linear <= 0 or args.max_linear > 0.29:
         ap.error("--max-linear must be in (0, 0.29]")
     if args.rate <= 0:
         ap.error("--rate must be positive")
+    if args.nav_timeout <= 0:
+        ap.error("--nav-timeout must be positive")
 
     api = RobotApi(args.robot_url)
     if not api.wait_connected():
@@ -215,7 +222,8 @@ def main(argv=None) -> int:
         return 2
     try:
         api.post("/follow", {"on": False})
-        status, body = api.post("/nav", {"on": True})
+        status, body = api.post("/nav", {"on": True},
+                                timeout=args.nav_timeout)
         if status != 200:
             print(f"could not enter navigation mode: {status} {body}",
                   file=sys.stderr)
