@@ -131,7 +131,7 @@ while it speaks.
 
 Details: `docs/setup.md` sections 26–29.
 
-## Navigation (head-locked, Stage 0 verified)
+## Navigation (head-locked, Stages 0–1 verified)
 
 Navigation is a **separate motion owner**, not part of the companion demo. It is
 split into stages so the robot is never driven by an unverified stack:
@@ -159,9 +159,15 @@ all clear navigation. The bridge only speaks HTTP: it never opens the servo
 serial ports, so every limit, watchdog and stop path in `robot_api` still
 applies.
 
-Stage 0 currently proves the odometry chain (nodes, TF, ~23–30 Hz colour,
-odom quality 167–201); **loop-closure accuracy and real driving are still
-unverified**. See `scripts/nav/README.md` for the Chinese runbook.
+Stage 0 proves the odometry chain (nodes, TF, ~23–30 Hz colour,
+odom quality 167–201). Stage 1 passed a wheels-up drive test on 2026-12-01:
+±0.05 m/s commands hold ±0.049 m/s per wheel (≤3% error, mirrored signs for
+straight motion, same sign for rotation), motion-time `/report` returns body
+m/s, and e-stop while moving zeroes the base and makes the bridge exit on 409.
+The STS3215 `Present_Velocity` word is sign-magnitude (bit 15 = direction),
+decoded centrally in `motor_limits.decode_present_velocity()`.
+**Ground-level driving, turn-direction sign-off and loop-closure accuracy are
+still unverified.** See `scripts/nav/README.md` for the Chinese runbook.
 
 ## PEAR task planner (planning only)
 

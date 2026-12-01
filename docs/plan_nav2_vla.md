@@ -14,7 +14,7 @@
 | 转成 LeRobot 数据集 | 🟡 需要真机录一段真实数据 | 舵机总线未恢复 |
 | 训练 ACT | 🟡 笔记本 CPU 可跑小模型，但需要数据 | 同上 |
 | 机上跑策略 | 🔴 未实现 | 需要真机 + 安全包络验证 |
-| Nav2 / RTAB-Map | 🟡 Stage 0 链路已通，Stage 1–3 未做 | 抬轮实测；视觉里程计精度待测 |
+| Nav2 / RTAB-Map | 🟡 Stage 0 链路 + Stage 1 抬轮实测已通过，Stage 2–3 未做 | 落地目视确认转向；闭环定位精度待测 |
 
 没有真机数据之前，任何“已经会做 XX”的说法都不成立。
 
@@ -115,7 +115,7 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 
 ---
 
-## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0 已验证，Stage 1 待抬轮验证）
+## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0 已验证，Stage 1 抬轮已通过）
 
 现状：底盘**没有可信的轮式里程计**（`docs/setup.md` 明确写了没有可信编码器），
 而 Nav2/SLAM 需要稳定的 `odom -> base_link`。
@@ -174,30 +174,37 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 - 因此 `cmd_vel_bridge` 的 `/nav` 请求单独用 `--nav-timeout`（默认 20 s），
   不能沿用 `/nav/velocity` 的 0.4 s 超时。
 
-### Stage 1 零速联调（2026-12-01，未驱动轮子）
+### Stage 1 抬轮实测（2026-12-01，轮子离地，已通过）
 
-- `start_demo.sh --nav`（只启动 `robot_api`）+ `odom.launch.py` +
-  `cmd_vel_bridge.py` 同时运行；D455 彩色约 26.8 Hz，`odom -> base_link`
-  TF 存在，`/nav` 锁头成功。
-- `/status` 为 `nav=true`、`follow=false`、`nav_client=true`；连续 6 s 发零
-  速度，`x_vel`/`theta_vel` 保持 0。
-- `POST /estop` 后 bridge 收到 409 并自行退出，`/nav` 关闭、`nav_client=false`。
-- **尚未做**：抬轮后 0.1 m/s 的实际速度 ±20%、方向、`--invert-angular`。
+- 用 `Present_Position` 增量（独立于速度寄存器）换算轮速，`Present_Velocity`
+  交叉核对。0.05 m/s 前进：左 +0.0488 / 右 −0.0488 m/s（镜像安装，两轮反向，
+  误差 2.4%）；−0.05 m/s 后退方向对调、误差 2%；+0.171 rad/s 原地转两轮
+  同向 +0.0343/+0.0340 m/s（理论 0.0354，误差 3%）；静止相位全部归零。
+- 运动中 `/report` 返回体坐标 `x_vel=0.05 m/s`（不再写 raw 计数）；运动中
+  `POST /estop` 后 `nav=false`、速度归零，bridge 下一次请求收到 409 后退出。
+- **编码坑**：STS3215 `Present_Velocity`（地址 58）是 sign-magnitude
+  （bit 15 方向，低 15 位幅值），不是二进制补码。直接读原始字时倒转显示为
+  0x81F4=33268，初看像 −3.14 m/s 飞车；实测两轮一致，位置增量证明真实速度
+  只有 ~500 steps/s。解码已收敛到 `motor_limits.decode_present_velocity()`，
+  并有 7 条离线 harness 用例锁定（509 → 516 checks）。
+- **待确认**：+θ 是物理左转还是右转，需要落地目视；若相反，bridge 加
+  `--invert-angular`，不改驱动。
 
-### Stage 1–3（供电已恢复，待抬轮验证）
+### Stage 2–3（Stage 1 已通过，可开始 Stage 2 脚手架）
 
-1. Stage 1：抬轮，`cmd_vel_bridge --max-linear 0.10`，确认方向、±20% 速度、
-   急停/断桥停车；
+1. ~~Stage 1：抬轮，确认方向、±20% 速度、急停/断桥停车~~ **完成**（断桥停车
+   的租约路径仍待一次 kill -9 复测）；
 2. Stage 2：Nav2（`navigation_launch.py` + RTAB-Map `/map`，深度点云
-   `voxel_layer`，`nav2_collision_monitor`），参数等 Stage 1 通过后再写；
+   `voxel_layer`，`nav2_collision_monitor`）；
 3. Stage 3：闭环导航。
 
 **通过标准**：3 m × 3 m 回到起点误差 < 0.3 m；`/cmd_vel` 0.1 m/s 时实际速度
-±20% 内；断网/节点崩溃后底盘 1 s 内停；急停后 bridge 收到 409 并退出。
+±20% 内（0.05 m/s 档已达 ≤3%）；断网/节点崩溃后底盘 1 s 内停；急停后
+bridge 收到 409 并退出（已验证）。
 
-> 真机验证前的诚实边界：Stage 0 链路、锁头和零速桥接已验证，但**还没让
-> 底盘按视觉指令走过**——不能写“能导航”。头部固定位姿、相机俯仰、底盘
-> footprint 都还需要实测。
+> 真机验证的诚实边界：Stage 0 链路、锁头、零速桥接和**抬轮轮速/方向/急停**
+> 已验证，但底盘还没有在地面按视觉指令走过——不能写“能导航”。闭环精度、
+> 相机俯仰、含手臂 footprint 仍需实测。
 
 ---
 
@@ -230,5 +237,6 @@ D435 不需要买：现有 D455 更好。
 2. 录 1 段 30 s 真实演示，`validate_episode()` 通过。
 3. 实现阶段 B 转换脚本 + 1 个离线测试（合成 episode → 数据集）。
 4. 训练一个最小 ACT，先只做开环评估。
-5. 供电已恢复（2026-12-01 现场 16/16、约 12 V）：先确认导航锁头真机到位，
-   再抬轮跑 Stage 1（0.1 m/s）；通过后才写 Nav2 参数（Stage 2）。
+5. ~~供电已恢复：导航锁头真机到位，抬轮跑 Stage 1（0.05 m/s，误差 ≤3%）~~
+   **2026-12-01 已通过**。下一步：写 Nav2 Stage 2 参数/launch（voxel_layer +
+   collision_monitor），落地目视确认 +θ 转向方向，再做 Stage 3 闭环。

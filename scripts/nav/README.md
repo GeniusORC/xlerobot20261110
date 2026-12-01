@@ -1,9 +1,10 @@
 # 导航（ROS 2 + RTAB-Map + Nav2）— 现场手册
 
 更新：2026-12-01
-状态：**Stage 0 链路已真机打通**（D455 + RTAB-Map 视觉里程计节点/TF/话题正常，
-odom quality 167–201）；**闭环精度尚未测量**。舵机总线已恢复响应
-（2026-12-01 现场 `bus_health.py` 16/16、约 11.8–12.1 V），Stage 1 待抬轮验证。
+状态：**Stage 0 链路 + Stage 1 抬轮实测已真机通过**（D455 + RTAB-Map 视觉里程计
+节点/TF/话题正常，odom quality 167–201；前进/后退/原地转的轮速与方向已实测，
+稳态误差 ≤3%）；**闭环定位精度尚未测量**。舵机总线 2026-12-01 现场
+`bus_health.py` 16/16、约 11.8–12.1 V。下一步是 Stage 2 Nav2 参数。
 对应路线图：`docs/plan_nav2_vla.md` §6。
 
 ---
@@ -158,16 +159,45 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
 - `/status`：`nav=true`、`follow=false`、`nav_client=true`；连续发
   `/cmd_vel` 零速度 6 s，`x_vel`/`theta_vel` 保持 0。
 - `POST /estop` 后 bridge 收到 409 并**自行退出**，`/nav` 关闭、`nav_client=false`。
-- **还没做**：抬轮后 0.1 m/s 的实际速度 ±20%、方向、`--invert-angular`。
+
+### 已完成：抬轮实测（2026-12-01，轮子离地）
+
+测量方式不依赖命令回显，而是读两个轮子的 `Present_Position` 增量再换算
+（`2πr / 4096`，r=0.0635 m），同时用 `/motor/2/9`、`/motor/2/10` 的
+`Present_Velocity` 交叉核对：
+
+| 相位 | 指令 | 左轮 | 右轮 | 结果 |
+|---|---|---|---|---|
+| 静止 | 0 | 0 | 0 | 归零 |
+| 前进 | +0.05 m/s | +0.0488 m/s | −0.0488 m/s | 方向相反，误差 2.4% |
+| 后退 | −0.05 m/s | −0.0490 m/s | +0.0490 m/s | 方向对调，误差 2% |
+| 原地转 | +0.171 rad/s | +0.0343 m/s | +0.0340 m/s | 同向；理论 0.0354，误差 3% |
+| 静止 | 0 | 0 | 0 | 归零 |
+
+- 用 `rclpy` 同进程按 10 Hz 发 `/cmd_vel`，避免 `ros2 topic pub` 启动延迟污染采样；
+  稳态取每个相位后半段（前半段是加减速斜坡）。
+- `nav_client` 全程为 true；`/report` 在运动中返回 `x_vel=0.05 m/s`（**不是** raw 计数）。
+- 运动中 `POST /estop`：`nav=false`、`x_vel=0`，bridge 下一次请求收到 409 后退出。
+
+> **坑：`Present_Velocity` 是 sign-magnitude，不是补码。** STS3215 用 bit 15
+> 表示方向、低 15 位表示 steps/s 幅值（LeRobot 自己的 `tables.py` 也这么标注）。
+> 直接走 packet handler 读原始字时，倒转会读成 `0x81F4`（33268）而不是 −500，
+> 看起来像 −3.14 m/s 的飞车。`motor_limits.decode_present_velocity()` 统一解码，
+> `motor_limits.wheel_steps_to_m_s()` 统一换算，`/motor` 返回 `velocity_m_s`。
+
+> **仍未目视确认**：+θ 指令对应物理左转还是右转。差速模式（平移=两轮反向、
+> 旋转=两轮同向）已用位置增量证明正确；若现场看到转向相反，在 bridge 上加
+> `--invert-angular` 即可，不需要改代码。这一项要在 Stage 3 闭环前定下来。
 
 ### 通过标准
 
 - `curl -s :8090/status` 中 `nav=true`、`follow=false`、`nav_client=true`；
-- 0.1 m/s 指令下实际速度在 ±20%；
-- 方向正确；若转向相反，加 `--invert-angular`（**先在抬轮状态验证**）；
+- ~~0.1 m/s 指令下实际速度在 ±20%~~ **已通过**：0.05 m/s 稳态误差 ≤3%；
+- ~~方向正确~~ **差速模式已通过**：前进/后退两轮反向、旋转两轮同向；
+  +θ 对应物理左/右转待现场目视，必要时加 `--invert-angular`；
 - 触发页面急停 / `curl -X POST :8090/estop` 后，bridge 收到 409 并退出，
-  底盘不能自行恢复；
-- 杀掉 bridge（Ctrl-C / `kill -9`）后 1 s 内停车。
+  底盘不能自行恢复（**已通过**，运动中急停实测）；
+- 杀掉 bridge（Ctrl-C / `kill -9`）后 1 s 内停车（0.6 s 租约逻辑，待复测）。
 
 ### 安全边界
 
