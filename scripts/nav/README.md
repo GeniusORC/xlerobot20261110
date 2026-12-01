@@ -1,5 +1,17 @@
 # 导航（ROS 2 + RTAB-Map + Nav2）— 现场手册
 
+> **2026-12-01 首次地面短目标实测**：人在机器人旁、急停可及，清空前方后，
+> 从实时 map 位姿向前生成 0.30 m 目标。bridge 限速 0.05 m/s、角速度限为 0；
+> Nav2 返回 SUCCEEDED（动作耗时 4.5 s）。视觉里程计测得前进约 0.199 m、
+> 横向偏移约 −0.005 m、航向变化约 −0.00054 rad；当前 xy 容差 0.15 m，
+> 因此 SUCCEEDED 不代表走满 0.30 m，也不代表有外部真值验证。结束后 nav/follow
+> 关闭、两轮 Present_Velocity=0，测试进程已停止。旋转方向与 3×3 m 闭环仍未测。
+> 本轮另修 behavior_server 的 cmd_vel remap：所有恢复运动也经过 collision_monitor；
+> 实时图确认 /cmd_vel 唯一发布者为 collision_monitor、唯一订阅者为 bridge。
+> 以上记录更新下文此前“从未发目标”的历史状态；完整导航验收仍未完成。
+> 证据：`/tmp/opencode/nav/ground_20261201_231812_goal_retry.log` 及同前缀 trial JSON
+> （临时现场日志，以实际 ground_session 为准）。
+
 更新：2026-12-01
 状态：**Stage 0 链路、Stage 1 抬轮实测、Stage 2 启动冒烟、Stage 3 全栈静态验证均已通过**
 （D455 + RTAB-Map 视觉里程计正常；前进/后退/原地转轮速误差 ≤3%；Nav2 六节点

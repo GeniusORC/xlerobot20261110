@@ -91,6 +91,8 @@ def generate_launch_description():
             output="screen",
             arguments=["--ros-args", "--log-level", log_level],
             parameters=[configured_params],
+            # Recovery motions must pass the same collision monitor as paths.
+            remappings=[("cmd_vel", "cmd_vel_nav")],
         ),
         Node(
             package="nav2_bt_navigator",

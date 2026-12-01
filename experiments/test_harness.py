@@ -2272,6 +2272,19 @@ def test_nav2_params():
     good.append(check("nav2 launch remaps cmd_vel",
                       'remappings=[("cmd_vel", "cmd_vel_nav")]' in launch_src,
                       True))
+    import ast
+    velocity_nodes = {}
+    for node in ast.walk(ast.parse(launch_src)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Node":
+            fields = {kw.arg: kw.value for kw in node.keywords}
+            name = fields.get("name")
+            if isinstance(name, ast.Constant) and name.value in ("controller_server", "behavior_server"):
+                velocity_nodes[name.value] = ast.literal_eval(fields.get("remappings", ast.Constant(None)))
+    good.append(check("all nav motion sources use collision monitor",
+                      velocity_nodes == {
+                          "controller_server": [("cmd_vel", "cmd_vel_nav")],
+                          "behavior_server": [("cmd_vel", "cmd_vel_nav")],
+                      }, True))
     good.append(check("nav2 launch has no amcl node",
                       "nav2_amcl" not in launch_src and
                       '"amcl"' not in launch_src, True))
