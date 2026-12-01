@@ -2210,6 +2210,50 @@ def test_nav_math():
     return all(good)
 
 
+def test_nav2_params():
+    """Stage 2 Nav2 parameter file: safety envelope without a ROS install."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "validate_nav2_config",
+        ROOT / "scripts" / "nav" / "validate_nav2_config.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    from config_loader import CFG
+
+    params = ROOT / "scripts" / "nav" / "config" / "nav2_params.yaml"
+    good = [check("nav2 params file exists", params.exists(), True)]
+    problems = module.validate(params, CFG)
+    good.append(check("nav2 params offline-valid", problems, []))
+
+    # Negative cases: the validator must actually catch unsafe edits.
+    import copy
+    import yaml
+    doc = yaml.safe_load(params.read_text())
+    good.append(check("nav2 source parses", isinstance(doc, dict), True))
+
+    tampered = copy.deepcopy(doc)
+    tampered["amcl"] = {"ros__parameters": {}}
+    good.append(check("nav2 rejects amcl",
+                      any("amcl" in p for p in
+                          module.validate_doc(tampered, CFG)), True))
+
+    fast = copy.deepcopy(doc)
+    fast["controller_server"]["ros__parameters"]["FollowPath"][
+        "desired_linear_vel"] = 0.28
+    good.append(check("nav2 rejects over-cap speed",
+                      any("desired_linear_vel" in p for p in
+                          module.validate_doc(fast, CFG)), True))
+
+    no_monitor = copy.deepcopy(doc)
+    no_monitor["lifecycle_manager"]["ros__parameters"][
+        "node_names"].remove("collision_monitor")
+    good.append(check("nav2 rejects missing lifecycle node",
+                      any("lifecycle manager missing" in p for p in
+                          module.validate_doc(no_monitor, CFG)), True))
+    return all(good)
+
+
 def test_service_selection():
     """Selective startup used by `start_demo.sh --nav` (robot_api only)."""
     import demo_manager
@@ -2262,6 +2306,7 @@ def main():
                test_demo_record(),
                test_log_events(),
                test_nav_math(),
+               test_nav2_params(),
                test_service_selection()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
