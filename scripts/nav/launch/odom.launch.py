@@ -90,6 +90,12 @@ def generate_launch_description():
             "camera_info_topic": "/camera/camera/color/camera_info",
             "frame_id": base_frame,
             "odom_topic": "odom",
+            # The upstream launch defaults to namespace "rtabmap", which would
+            # publish the map on /rtabmap/map and the map->odom TF under that
+            # namespace.  Nav2's StaticLayer and global costmap subscribe to the
+            # root topics /map and /odom, so run RTAB-Map at the root namespace
+            # to make the two stacks meet without extra relay nodes.
+            "namespace": "",
             "approx_sync": "true",
             "visual_odometry": "true",
             "localization": "false",

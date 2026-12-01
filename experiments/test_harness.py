@@ -2252,6 +2252,17 @@ def test_nav2_params():
                       any("lifecycle manager missing" in p for p in
                           module.validate_doc(no_monitor, CFG)), True))
 
+    # The recovery BT needs the behavior_server "wait" action; dropping the
+    # plugin makes bt_navigator fail to load its BT on a real bring-up.
+    no_wait = copy.deepcopy(doc)
+    wait_plugins = no_wait["behavior_server"]["ros__parameters"][
+        "behavior_plugins"]
+    no_wait["behavior_server"]["ros__parameters"]["behavior_plugins"] = [
+        p for p in wait_plugins if p != "wait"]
+    good.append(check("nav2 rejects missing wait behavior",
+                      any("wait" in p for p in
+                          module.validate_doc(no_wait, CFG)), True))
+
     # The launch file must remap the controller's default cmd_vel topic,
     # otherwise Nav2 would publish straight to the bridge and silently bypass
     # the collision monitor.  Checked as source text because ROS is not on the
@@ -2277,11 +2288,161 @@ def test_nav2_params():
     # cancellation path.  It must never open a servo bus itself.
     goal_src = (ROOT / "scripts" / "nav" / "send_goal.py").read_text()
     good.append(check("goal sender preflight", "preflight(" in goal_src, True))
+    good.append(check("goal sender warms TF buffer",
+                      "_warm_tf_buffer" in goal_src and
+                      "lookup_transform" in goal_src, True))
     good.append(check("goal sender cancellable",
                       "cancelTask" in goal_src, True))
     good.append(check("goal sender uses action only",
                       "BasicNavigator" in goal_src and
                       "serial" not in goal_src.lower(), True))
+    return all(good)
+
+
+def test_lock_head_settle():
+    """Navigation head lock must read back and hold the exact target.
+
+    The original ramp returned as soon as the per-step delta fell under the
+    0.1 degree deadband.  If the servo bus was contended during the ramp (the
+    real "Port is in use" transient seen on hardware), every ramp write could
+    be lost and the lock would silently return with the head still turned away
+    by many degrees, corrupting the fixed camera frame RTAB-Map relies on.
+    Load robot_api with the hardware driver stubbed and a fake robot whose bus
+    drops writes during the ramp but accepts the later readback hold, then
+    prove the settle phase recovers a lock the single-pass ramp could not.
+    """
+    import importlib.util
+    import sys
+    import types
+
+    # Stub the one hardware driver that is absent from the offline venv.
+    driver = types.ModuleType("lerobot_robot_xlerobot_2wheels")
+
+    class _FakeConfig:  # pragma: no cover - trivial stand-in
+        def __init__(self, **kw):
+            for k, v in kw.items():
+                setattr(self, k, v)
+
+    class _FakeRobot:  # pragma: no cover - trivial stand-in
+        pass
+
+    driver.XLerobot2Wheels = _FakeRobot
+    driver.XLerobot2WheelsConfig = _FakeConfig
+    sys.modules["lerobot_robot_xlerobot_2wheels"] = driver
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "robot_api_under_test", ROOT / "scripts" / "robot_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+    finally:
+        sys.modules.pop("lerobot_robot_xlerobot_2wheels", None)
+
+    class FakeBus:
+        def __init__(self, holder):
+            self.holder = holder
+
+        def sync_read(self, _register, names):
+            return dict(self.holder.pos)
+
+    class FakeHeadRobot:
+        """Head turned well away from the nav target on a contended bus.
+
+        Models the real "Port is in use" transient: while the bus is
+        contended, only a command that *exactly* matches the requested lock
+        pose is accepted (the readback-and-hold re-issuing the true target).
+        The ramp only ever sends clipped incremental goals, so every one of
+        its writes is dropped and a single-pass lock would leave the head
+        turned away by many degrees.  The settle phase sends the exact target
+        repeatedly and those writes close the gap by half each time.
+        """
+
+        def __init__(self, start):
+            self.pos = dict(start)
+            self.targets = {api.PAN_MOTOR: api.NAV_PAN,
+                            api.TILT_MOTOR: api.NAV_TILT}
+            self.goals = []
+            self.bus1 = FakeBus(self)
+
+        def send_action(self, action):
+            for key, goal in action.items():
+                motor = key.split(".")[0]
+                goal = float(goal)
+                self.goals.append((motor, goal))
+                if abs(goal - self.targets[motor]) < 1e-9:
+                    # Exact-target hold on a now-free bus: drive toward goal.
+                    self.pos[motor] += (goal - self.pos[motor]) * 0.5
+                # Incremental ramp write while the bus is contended: dropped.
+
+    # Head is turned away the way it can be after a follow/health-station
+    # session, so a failed ramp leaves a multi-degree error rather than a
+    # sub-deadband wobble.
+    turned_away = {api.PAN_MOTOR: 12.0, api.TILT_MOTOR: -50.0}
+    good = []
+    real_sleep = api.time.sleep
+    api.time.sleep = lambda *_a, **_k: None
+    try:
+        # Baseline: replay just the ramp portion (clipped incremental goals,
+        # no exact-target hold).  Every write is dropped, so the head must stay
+        # where it started -- proving a single-pass lock would silently fail.
+        stuck = FakeHeadRobot(dict(turned_away))
+        api.ROBOT = stuck
+        api.STOP_EVENT.clear()
+        for _ in range(80):
+            pan_now, tilt_now = api._read_head()
+            dp = float(api.np.clip(api.NAV_PAN - pan_now,
+                                   -api.MAX_STEP, api.MAX_STEP))
+            dt = float(api.np.clip(api.NAV_TILT - tilt_now,
+                                   -api.MAX_STEP, api.MAX_STEP))
+            action = {}
+            if abs(dp) > 0.1:
+                action[f"{api.PAN_MOTOR}.pos"] = float(
+                    api.np.clip(pan_now + dp, *api.HARD_LIMIT))
+            if abs(dt) > 0.1:
+                action[f"{api.TILT_MOTOR}.pos"] = float(
+                    api.np.clip(tilt_now + dt, *api.HARD_LIMIT))
+            if not action:
+                break
+            stuck.send_action(action)
+        stuck_pan, stuck_tilt = api._read_head()
+        good.append(check("contended ramp alone cannot lock",
+                          (abs(stuck_pan - api.NAV_PAN) > 1.0 and
+                           abs(stuck_tilt - api.NAV_TILT) > 1.0), True))
+
+        # Real _lock_head: the same contended ramp, then the readback hold
+        # phase re-issues the exact target until the head arrives.
+        fake = FakeHeadRobot(dict(turned_away))
+        api.ROBOT = fake
+        api.STOP_EVENT.clear()
+        result = api._lock_head(api.NAV_PAN, api.NAV_TILT)
+        pan_after, tilt_after = api._read_head()
+        good.append(check("lock head reports not stopped",
+                          result["stopped"], False))
+        good.append(check("lock head pan settles on target",
+                          abs(pan_after - api.NAV_PAN) <= 1.0, True))
+        good.append(check("lock head tilt settles on target",
+                          abs(tilt_after - api.NAV_TILT) <= 1.0, True))
+        # The final held command per motor must be the exact target, not an
+        # intermediate ramp step.
+        last_goal = {}
+        for motor, goal in fake.goals:
+            last_goal[motor] = goal
+        good.append(check("lock head final pan goal is target",
+                          abs(last_goal[api.PAN_MOTOR] - api.NAV_PAN) < 1e-9, True))
+        good.append(check("lock head final tilt goal is target",
+                          abs(last_goal[api.TILT_MOTOR] - api.NAV_TILT) < 1e-9, True))
+
+        # A stop during the lock must abort rather than keep driving the head.
+        # With the stop latch set the very first read exits before any write.
+        fake2 = FakeHeadRobot(dict(turned_away))
+        api.ROBOT = fake2
+        api.STOP_EVENT.set()
+        stopped = api._lock_head(api.NAV_PAN, api.NAV_TILT)
+        good.append(check("lock head honours stop event",
+                          stopped["stopped"], True))
+    finally:
+        api.time.sleep = real_sleep
+        api.STOP_EVENT.clear()
+        api.ROBOT = None
     return all(good)
 
 
@@ -2338,6 +2499,7 @@ def main():
                test_log_events(),
                test_nav_math(),
                test_nav2_params(),
+               test_lock_head_settle(),
                test_service_selection()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1

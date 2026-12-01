@@ -193,6 +193,16 @@ def validate_doc(doc, cfg: dict) -> list[str]:
             except (ValueError, SyntaxError, IndexError):
                 pass
 
+    # The recovery BT invokes the behavior_server "wait" action; without the
+    # plugin the action server is absent and bt_navigator fails to load the BT.
+    behavior = _ros_params("behavior_server", doc)
+    behavior_plugins = behavior.get("behavior_plugins", [])
+    if "wait" not in behavior_plugins:
+        problems.append(
+            "behavior_server must load the 'wait' plugin used by the recovery BT")
+    elif behavior.get("wait", {}).get("plugin") != "nav2_behaviors::Wait":
+        problems.append("behavior_server wait plugin must be nav2_behaviors::Wait")
+
     bt = _ros_params("bt_navigator", doc)
     # In Nav2 1.3.x bt_loop_duration is an integer number of milliseconds; a
     # float aborts bt_navigator during configuration.

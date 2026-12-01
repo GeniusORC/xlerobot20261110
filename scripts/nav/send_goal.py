@@ -108,7 +108,19 @@ class GoalSender(Node):
                else f"{time.monotonic() - self.last_cloud[0]:.1f}s ago")
         return [f"D455 point cloud stale ({age}); check odom.launch.py"]
 
+    def _warm_tf_buffer(self, seconds: float = 5.0) -> None:
+        """Spin briefly so the TF listener populates before the first lookup.
+
+        A freshly created node starts with an empty TF buffer.  Looking up
+        map->odom immediately would report "frame does not exist" even though
+        RTAB-Map is publishing it, so give the listener time to receive frames.
+        """
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+
     def preflight(self, max_cloud_age_s: float) -> bool:
+        self._warm_tf_buffer()
         checks = [
             ("robot_api envelope", self.check_robot_api),
             ("map->odom->base_link TF", self.check_tf),

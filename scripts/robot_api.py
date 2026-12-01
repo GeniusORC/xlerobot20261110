@@ -307,6 +307,30 @@ def _lock_head(pan=NAV_PAN, tilt=NAV_TILT, steps=80, pause=0.05):
         moved = True
         if pause:
             time.sleep(pause)
+    # The ramp exits as soon as the per-step delta falls under 0.1 degree, so
+    # the last sub-degree move is never commanded and a dropped bus write could
+    # leave the servo short of the requested pose.  Navigation assumes a known
+    # fixed camera frame, so explicitly hold the exact target and read back
+    # until the servo arrives (bounded, so a stalled motor cannot hang nav
+    # entry forever).  The tolerance is deliberately wider than the STS3215
+    # position deadband: a sub-deadband goal change physically cannot move the
+    # servo (measured ~0.15 deg pan / ~0.8 deg tilt on this build), so this
+    # loop is a guard against a genuinely missed/failed lock, not a way to
+    # demand sub-deadband accuracy the hardware cannot provide.
+    settle_tol = 1.0
+    for _ in range(20):
+        if STOP_EVENT.is_set():
+            break
+        pan_now, tilt_now = _read_head()
+        if abs(pan - pan_now) <= settle_tol and abs(tilt - tilt_now) <= settle_tol:
+            break
+        hold = {
+            f"{PAN_MOTOR}.pos": float(np.clip(pan, *HARD_LIMIT)),
+            f"{TILT_MOTOR}.pos": float(np.clip(tilt, *HARD_LIMIT)),
+        }
+        _rmw(ROBOT.send_action, hold)
+        moved = True
+        time.sleep(0.05)
     return {"pan": pan, "tilt": tilt, "moved": moved,
             "stopped": STOP_EVENT.is_set()}
 
