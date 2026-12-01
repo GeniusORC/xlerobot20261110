@@ -220,7 +220,7 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
 - `scripts/nav/launch/nav2.launch.py`：只拉起 Nav2，D455/TF/RTAB-Map 仍由
   `odom.launch.py` 负责；
 - `scripts/nav/validate_nav2_config.py`：离线校验（YAML、生命周期节点、
-  速度包络、点云限高、footprint、禁止 AMCL），已纳入 `check.sh`（522 项）。
+  速度包络、点云限高、footprint、禁止 AMCL），已纳入 `check.sh`（528 项）。
 
 速度链（没有任何节点直开串口）：
 
@@ -253,10 +253,34 @@ Nav2 controller -> /cmd_vel_nav -> collision_monitor -> /cmd_vel
 | VoxelGrid 层数 | `z_voxels=32` 超过实现上限 16 | `z_resolution=0.08`、`z_voxels=16`（覆盖 1.28 m） |
 | 膨胀半径 | 0.30/0.35 小于 footprint 内切半径 0.36 | 两层都改 `0.42` |
 | polygon 参数名 | 1.3.13 用 `footprint_topic`，旧名 `polygon_topic` 配置失败 | 改 `footprint_topic`，action_type=`approach` |
+| controller 话题 remap | controller 默认发 `cmd_vel`，不 remap 会**绕过 collision_monitor** 直连 bridge | launch 里 `remappings=[("cmd_vel","cmd_vel_nav")]`，离线用例锁定 |
+
+冒烟末轮还在 ROS 图层面确认了整条速度链：`/cmd_vel_nav` 为 1 发布者
+（controller）+ 1 订阅者（collision_monitor），monitor 参数
+`cmd_vel_in_topic=cmd_vel_nav` / `cmd_vel_out_topic=cmd_vel` 已加载。
+高负载下若 `lifecycle_manager` 报 `change_state (timeout)`，是机器负载导致的
+响应超时（插件其实已建好），清掉残留节点重跑即可，不是配置错误。
 
 未启动 `odom.launch.py` 时节点停在 `inactive` 并等 `odom→base_link` TF，
 这是预期依赖顺序；全栈（Stage 3）时 odom 先就绪即可激活。**还没有发过任何
 导航目标，也没有让底盘走过。**
+
+### Stage 3 安全目标工具
+
+`scripts/nav/send_goal.py` 是仓库里唯一请求 Nav2 移动的脚本，同样不碰串口。
+下发前强制三项预检，任一不过就拒绝发目标：
+
+1. `robot_api /status`：`connected=true`、`nav=true`、`follow=false`；
+2. TF：`map→odom` 与 `odom→base_link` 都存在；
+3. D455 点云新鲜（默认 3 s 内有数据），否则 costmap 没有传感器输入。
+
+Ctrl-C 会 `cancelTask()` 而不是把目标留在半路；超时（默认 60 s）自动取消。
+第一次地面测试用最小目标：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+python3 scripts/nav/send_goal.py --x 0.3      # 先架空，再落地
+```
 
 ### Stage 2 全栈启动顺序（待真机）
 
@@ -267,9 +291,11 @@ ros2 launch scripts/nav/launch/odom.launch.py        # 终端 1
 ./scripts/start_demo.sh --nav                        # 终端 2
 python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.20
 ros2 launch scripts/nav/launch/nav2.launch.py        # 终端 3
-# 发目标（先在轮子架空或极慢速度下）：
-ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
-  "{pose: {header: {frame_id: map}, pose: {position: {x: 0.3, y: 0.0, z: 0.0}}}}"
+# 发目标（先用 send_goal.py 的预检，再架空、最后落地）：
+python3 scripts/nav/send_goal.py --x 0.3
+# 等价的原生命令（无预检，仅调试用）：
+# ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+#   "{pose: {header: {frame_id: map}, pose: {position: {x: 0.3, y: 0.0, z: 0.0}}}}"
 ```
 
 ---

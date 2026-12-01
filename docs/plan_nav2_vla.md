@@ -195,12 +195,16 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 1. ~~Stage 1：抬轮，确认方向、±20% 速度、急停/断桥停车~~ **完成**（断桥停车
    的租约路径仍待一次 kill -9 复测）；
 2. Stage 2 脚手架：`scripts/nav/config/nav2_params.yaml` +
-   `launch/nav2.launch.py` + `validate_nav2_config.py`（离线门禁，522 项）。
-   冒烟中修掉 4 个真实配置坑：`bt_loop_duration` 必须整数毫秒、VoxelGrid
+   `launch/nav2.launch.py` + `validate_nav2_config.py`（离线门禁，528 项）。
+   冒烟中修掉 5 个真实配置坑：`bt_loop_duration` 必须整数毫秒、VoxelGrid
    `z_voxels ≤ 16`、膨胀半径必须 ≥ footprint 内切半径 0.36 m、collision
-   monitor polygon 用 `footprint_topic`。8 节点 configure 无 FATAL；
-   无 odom 时停在 inactive 等 TF 属预期；
-3. Stage 3 待办：全栈启动（odom → robot_api/bridge → nav2），先架空发
+   monitor polygon 用 `footprint_topic`、**controller 必须在 launch 里把
+   `cmd_vel` remap 到 `cmd_vel_nav` 否则绕过 collision_monitor**。8 节点
+   configure 无 FATAL、ROS 图确认 1 发布/1 订阅的速度链；无 odom 时停在
+   inactive 等 TF 属预期；
+3. Stage 3 工具已就位（待真机）：`scripts/nav/send_goal.py` 下发前强制预检
+   （nav/follow 状态、map→odom→base_link TF、点云新鲜度），Ctrl-C/超时自动
+   取消目标。待办：全栈启动（odom → robot_api/bridge → nav2），先架空发
    `NavigateToPose` 确认转向符号，再落地 3 m × 3 m 闭环；实测含手臂
    footprint 后替换占位值。
 

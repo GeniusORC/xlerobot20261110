@@ -170,9 +170,12 @@ decoded centrally in `motor_limits.decode_present_velocity()`.
 still unverified.** Stage 2 adds a Nav2 parameter file and launch under
 `scripts/nav/` (voxel costmap from the D455 cloud, collision monitor, no AMCL)
 plus an offline validator that is part of `check.sh`; a no-base launch smoke
-test brings all eight Nav2 nodes through configuration without errors. No
-navigation goal has ever been sent. See `scripts/nav/README.md` for the
-Chinese runbook.
+test brings all eight Nav2 nodes through configuration without errors and
+confirms the controller is remapped onto `cmd_vel_nav` so it cannot bypass the
+collision monitor. `scripts/nav/send_goal.py` is the only goal-sending entry
+point and refuses to move unless nav mode, the map->odom->base_link TF and a
+fresh point cloud are all present. No navigation goal has ever been sent. See
+`scripts/nav/README.md` for the Chinese runbook.
 
 ## PEAR task planner (planning only)
 
