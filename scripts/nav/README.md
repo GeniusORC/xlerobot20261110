@@ -2,7 +2,8 @@
 
 更新：2026-12-01
 状态：**Stage 0 链路已真机打通**（D455 + RTAB-Map 视觉里程计节点/TF/话题正常，
-odom quality 167–201）；**闭环精度尚未测量**，Stage 1–3 仍待底盘供电。
+odom quality 167–201）；**闭环精度尚未测量**。舵机总线已恢复响应
+（2026-12-01 现场 `bus_health.py` 16/16、约 11.8–12.1 V），Stage 1 待抬轮验证。
 对应路线图：`docs/plan_nav2_vla.md` §6。
 
 ---
@@ -119,12 +120,12 @@ ros2 run tf2_ros tf2_echo map base_link
 
 ## 4. Stage 1：`/cmd_vel` bridge（需要底盘供电）
 
-> 先恢复舵机供电（`docs/RUNBOOK_ONSITE.md` §0b），确认
-> `scripts/bus_health.py` 16/16、`/health/hardware` 的 `limits.count=16`。
+> 2026-12-01 现场 `scripts/bus_health.py` 已 16/16、约 12 V。先确认总线仍正常，
+> 并且 `/health/hardware` 的 `limits.count=16`；再**把轮子架空**做第一次测试。
 
 ```bash
-# 终端 A：底盘服务
-FOLLOW=0 ./scripts/start_demo.sh
+# 终端 A：只启动 robot_api（不启动 camera_web，D455 留给 ROS）
+./scripts/start_demo.sh --nav
 
 # 终端 B：里程计
 source /opt/ros/jazzy/setup.bash
@@ -138,6 +139,10 @@ python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.10
 ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
   "{linear: {x: 0.05}, angular: {z: 0.0}}"
 ```
+
+`start_demo.sh --nav` 通过 `XLEROBOT_SERVICES=robot_api` 只拉起底盘服务，
+所以 `camera_web` 不会抢占 D455；`service_readiness.py` 也只等待 robot_api。
+普通演示仍然用 `./scripts/start_demo.sh`（或 `FOLLOW=1 ...`）。
 
 停止发速度 0.5 s 后，bridge 会主动发 0；即使 bridge 崩溃，`robot_api` 的
 0.6 s 租约也会停车。

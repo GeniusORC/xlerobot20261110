@@ -144,7 +144,9 @@ split into stages so the robot is never driven by an unverified stack:
 source /opt/ros/jazzy/setup.bash
 ros2 launch scripts/nav/launch/odom.launch.py
 
-# Stage 1 (after base power is restored): /cmd_vel -> /nav/velocity
+# Stage 1 (base power available): robot_api only — no camera_web, so the ROS
+# driver can own the D455 — plus the /cmd_vel bridge.
+./scripts/start_demo.sh --nav
 python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.10
 ```
 

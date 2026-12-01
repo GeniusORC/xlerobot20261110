@@ -2196,6 +2196,37 @@ def test_nav_math():
     return all(good)
 
 
+def test_service_selection():
+    """Selective startup used by `start_demo.sh --nav` (robot_api only)."""
+    import demo_manager
+    import service_readiness
+
+    base = {"robot_api": ["r"], "camera_web": ["c"], "face_display": ["f"]}
+    good = []
+    good.append(check("all services", demo_manager.select_services(base, ""), base))
+    good.append(check("nav only",
+                      demo_manager.select_services(base, "robot_api"),
+                      {"robot_api": ["r"]}))
+    good.append(check("selected order",
+                      list(demo_manager.select_services(
+                          base, "camera_web, robot_api")),
+                      ["camera_web", "robot_api"]))
+    try:
+        demo_manager.select_services(base, "nope")
+        good.append(check("unknown service rejected", False, True))
+    except ValueError:
+        good.append(check("unknown service rejected", True, True))
+    good.append(check("readiness nav",
+                      service_readiness.selected_checks("robot_api"),
+                      {"robot_api": "/status"}))
+    good.append(check("readiness full",
+                      len(service_readiness.selected_checks("")), 5))
+    good.append(check("readiness voice mapping",
+                      service_readiness.selected_checks("voice_auto_web"),
+                      {"voice_web": "/"}))
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -2216,7 +2247,8 @@ def main():
                test_bus_health(),
                test_demo_record(),
                test_log_events(),
-               test_nav_math()]
+               test_nav_math(),
+               test_service_selection()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

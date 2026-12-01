@@ -21,6 +21,23 @@ STOP = threading.Event()
 RELAUNCH = threading.Event()
 
 
+def select_services(cmds, spec):
+    """Restrict a supervisor command map to an allow-list.
+
+    ``spec`` is a comma-separated list of service names (``XLEROBOT_SERVICES``)
+    or empty for "everything".  Navigation needs ``robot_api`` without
+    ``camera_web``, because the ROS RealSense driver must own the D455; running
+    the whole demo stack would make the camera unavailable to RTAB-Map.
+    """
+    if not spec:
+        return cmds
+    wanted = [name.strip() for name in spec.split(",") if name.strip()]
+    unknown = [name for name in wanted if name not in cmds]
+    if unknown:
+        raise ValueError(f"unknown service(s): {', '.join(unknown)}")
+    return {name: cmds[name] for name in wanted}
+
+
 def commands():
     robot = str(ROOT / ".venv-robot/bin/python")
     voice = str(ROOT / ".venv/bin/python")
@@ -39,7 +56,7 @@ def commands():
     }
     if os.environ.get("FOLLOW", "0") == "1":
         cmds["head_track"].append("--follow")
-    return cmds
+    return select_services(cmds, os.environ.get("XLEROBOT_SERVICES"))
 
 
 def logger(name):

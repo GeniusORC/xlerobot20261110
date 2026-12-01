@@ -14,7 +14,7 @@
 | 转成 LeRobot 数据集 | 🟡 需要真机录一段真实数据 | 舵机总线未恢复 |
 | 训练 ACT | 🟡 笔记本 CPU 可跑小模型，但需要数据 | 同上 |
 | 机上跑策略 | 🔴 未实现 | 需要真机 + 安全包络验证 |
-| Nav2 / RTAB-Map | 🟡 Stage 0 链路已通，Stage 1–3 未做 | 底盘供电；视觉里程计精度待测 |
+| Nav2 / RTAB-Map | 🟡 Stage 0 链路已通，Stage 1–3 未做 | 抬轮实测；视觉里程计精度待测 |
 
 没有真机数据之前，任何“已经会做 XX”的说法都不成立。
 
@@ -115,7 +115,7 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
 
 ---
 
-## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0 已真机验证，Stage 1 待供电）
+## 6. 阶段 E：Nav2 / RTAB-Map（Stage 0 已验证，Stage 1 待抬轮验证）
 
 现状：底盘**没有可信的轮式里程计**（`docs/setup.md` 明确写了没有可信编码器），
 而 Nav2/SLAM 需要稳定的 `odom -> base_link`。
@@ -166,7 +166,7 @@ policy -> /velocity (x, theta)  +  /arm/pose 或关节目标
   “里程计链路可用”，不能写“建图精度达标”。
 - Stage 0 不需要舵机供电：头保持不动（或手拿相机），先验证 RGB-D。
 
-### Stage 1–3（待舵机供电恢复）
+### Stage 1–3（供电已恢复，待抬轮验证）
 
 1. Stage 1：抬轮，`cmd_vel_bridge --max-linear 0.10`，确认方向、±20% 速度、
    急停/断桥停车；
@@ -207,9 +207,9 @@ D435 不需要买：现有 D455 更好。
 
 ## 9. 下一步（按顺序）
 
-1. 恢复舵机供电（`docs/RUNBOOK_ONSITE.md` §0b），确认 `/health/hardware` 正常。
+1. 复核舵机供电（2026-12-01 已恢复一次，16/16、约 12 V）：确认 `/health/hardware` 正常。
 2. 录 1 段 30 s 真实演示，`validate_episode()` 通过。
 3. 实现阶段 B 转换脚本 + 1 个离线测试（合成 episode → 数据集）。
 4. 训练一个最小 ACT，先只做开环评估。
-5. 舵机供电恢复后：先确认导航锁头真机到位，再跑 Stage 1（抬轮 0.1 m/s）；
-   通过后才写 Nav2 参数（Stage 2）。
+5. 供电已恢复（2026-12-01 现场 16/16、约 12 V）：先确认导航锁头真机到位，
+   再抬轮跑 Stage 1（0.1 m/s）；通过后才写 Nav2 参数（Stage 2）。
