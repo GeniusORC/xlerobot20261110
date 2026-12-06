@@ -1042,6 +1042,20 @@ def nav():
         if hw.get("action") == "stop":
             return jsonify({"error": "power/thermal fault",
                             "hardware": hw}), 409
+        # Re-entry is idempotent: the ROS bridge calls POST /nav on every
+        # startup, and unconditionally re-running the head ramp pulls enough
+        # current to sag the supply (measured 12.0 -> 10.8 V) and occasionally
+        # faults, which turned a harmless restart into a 500 and a dead bridge.
+        # If navigation is already on and the head is still inside the lock
+        # tolerance there is nothing to do but keep the pose.
+        stays_locked = False
+        if NAV["on"] and ROBOT is not None:
+            try:
+                pan_now, tilt_now = _read_head()
+                stays_locked = (abs(pan_now - NAV_PAN) <= 1.0 and
+                                abs(tilt_now - NAV_TILT) <= 1.0)
+            except Exception:  # noqa: BLE001 - fall back to a real lock
+                stays_locked = False
         FOLLOW["on"] = False
         # Entering navigation stops the base *before* the head starts moving:
         # a queued motion command and an in-flight _move/_look_at_person all
@@ -1074,18 +1088,23 @@ def nav():
         # the tracker/health station, then ramp it to the fixed pose.  Done
         # synchronously so the caller does not start publishing velocities
         # while the camera is still moving (that would corrupt odometry).
-        HEAD_AUTHORITY.force_release()
-        try:
-            head = _lock_head(NAV_PAN, NAV_TILT)
-        except Exception as exc:  # noqa: BLE001 - refuse nav, never half-apply
-            NAV["on"] = False
+        # Skip the ramp when it is already locked (see stays_locked above).
+        if stays_locked:
+            head = {"pan": NAV_PAN, "tilt": NAV_TILT, "moved": False,
+                    "stopped": STOP_EVENT.is_set()}
+        else:
+            HEAD_AUTHORITY.force_release()
             try:
-                ROBOT.stop_base()
-            except Exception:
-                pass
-            return jsonify({"error": f"head lock failed: "
-                                     f"{type(exc).__name__}: {exc}",
-                            "nav": False}), 500
+                head = _lock_head(NAV_PAN, NAV_TILT)
+            except Exception as exc:  # noqa: BLE001 - refuse nav, never half-apply
+                NAV["on"] = False
+                try:
+                    ROBOT.stop_base()
+                except Exception:
+                    pass
+                return jsonify({"error": f"head lock failed: "
+                                         f"{type(exc).__name__}: {exc}",
+                                "nav": False}), 500
         if head["stopped"] or not NAV["on"]:
             NAV["on"] = False
             try:

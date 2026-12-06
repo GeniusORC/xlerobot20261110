@@ -2490,6 +2490,103 @@ def test_service_selection():
     return all(good)
 
 
+def test_nav_reentry_idempotent():
+    """Re-entering navigation while already locked must not re-run the head ramp.
+
+    The ROS bridge POSTs /nav on at every startup.  Unconditionally re-ramping
+    an already-locked head draws enough current to sag the supply (12.0 -> 10.8
+    V) and intermittently 500s, which killed the bridge.  When nav is already on
+    and the readback is inside the lock tolerance the handler must keep the pose
+    and touch no servos; a genuinely drifted head must still be re-locked.
+    """
+    import importlib.util
+    import sys
+    import types
+
+    driver = types.ModuleType("lerobot_robot_xlerobot_2wheels")
+
+    class _FakeConfig:  # pragma: no cover - trivial stand-in
+        def __init__(self, **kw):
+            for k, v in kw.items():
+                setattr(self, k, v)
+
+    class _FakeRobot:  # pragma: no cover - trivial stand-in
+        pass
+
+    driver.XLerobot2Wheels = _FakeRobot
+    driver.XLerobot2WheelsConfig = _FakeConfig
+    sys.modules["lerobot_robot_xlerobot_2wheels"] = driver
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "robot_api_nav_reentry", ROOT / "scripts" / "robot_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+    finally:
+        sys.modules.pop("lerobot_robot_xlerobot_2wheels", None)
+
+    class FakeBus:
+        def __init__(self, holder):
+            self.holder = holder
+
+        def sync_read(self, _register, names):
+            return dict(self.holder.pos)
+
+    class FakeRobot:
+        def __init__(self, pos):
+            self.pos = dict(pos)
+            self.goals = []
+            self.stops = 0
+            self.bus1 = FakeBus(self)
+
+        def stop_base(self):
+            self.stops += 1
+
+        def send_action(self, action):
+            for key, goal in action.items():
+                motor = key.split(".")[0]
+                self.goals.append((motor, float(goal)))
+                self.pos[motor] = float(goal)  # ideal servo: reaches goal
+
+    good = []
+    real_sleep = api.time.sleep
+    api.time.sleep = lambda *_a, **_k: None
+    try:
+        client = api.app.test_client()
+
+        locked = {api.PAN_MOTOR: api.NAV_PAN + 0.2,
+                  api.TILT_MOTOR: api.NAV_TILT + 0.5}
+        robot = FakeRobot(locked)
+        api.ROBOT = robot
+        api.set_state(connected=True)
+        api.NAV["on"] = True
+        api.STOP_EVENT.clear()
+        resp = client.post("/nav", json={"on": True})
+        good.append(check("nav re-entry returns ok", resp.status_code, 200))
+        good.append(check("nav re-entry skips the head ramp",
+                          robot.goals, []))
+        good.append(check("nav re-entry still stops the base",
+                          robot.stops >= 1, True))
+
+        # A head that really drifted must still be driven back to the pose.
+        drifted = {api.PAN_MOTOR: 25.0, api.TILT_MOTOR: -40.0}
+        robot2 = FakeRobot(drifted)
+        api.ROBOT = robot2
+        api.NAV["on"] = True
+        resp = client.post("/nav", json={"on": True})
+        good.append(check("nav re-entry relocks a drifted head",
+                          len(robot2.goals) > 0, True))
+        good.append(check("nav re-entry relock reaches pose",
+                          (abs(robot2.pos[api.PAN_MOTOR] - api.NAV_PAN) <= 1.0 and
+                           abs(robot2.pos[api.TILT_MOTOR] - api.NAV_TILT) <= 1.0),
+                          True))
+    finally:
+        api.time.sleep = real_sleep
+        api.NAV["on"] = False
+        api.ROBOT = None
+        api.STOP_EVENT.clear()
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -2513,6 +2610,7 @@ def main():
                test_nav_math(),
                test_nav2_params(),
                test_lock_head_settle(),
+               test_nav_reentry_idempotent(),
                test_service_selection()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1

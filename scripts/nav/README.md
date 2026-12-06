@@ -11,8 +11,19 @@
 > 以上记录更新下文此前“从未发目标”的历史状态；完整导航验收仍未完成。
 > 证据：`/tmp/opencode/nav/ground_20261201_231812_goal_retry.log` 及同前缀 trial JSON
 > （临时现场日志，以实际 ground_session 为准）。
+>
+> **2026-12-06 地面原地转方向实测通过**：在无人入镜的办公室地面，经
+> `robot_api /nav/velocity` 以 **+10 °/s 持续 3 s** 指令旋转。左轮
+> `Present_Position` +1081 counts、右轮 +1062（两轮镜像安装，左退右进 = 逆时针），
+> odom 航向 +18°，现场目视**逆时针约 30°**，与指令一致 →
+> **+θ = 逆时针（ROS 约定）正确，不要加 `--invert-angular`**。
+> 同轮次还暴露一个待修项：Nav2 原地转时 RPP 只给到约 **0.03 rad/s（1.7 °/s）**，
+> 低于轮子静摩擦，机器人几乎不动；此时 odom 纯旋转漂移会把方向判读带偏。
+> 3×3 m 闭环前需提高原地转角速度，或先确认 collision_monitor 的 approach 压速。
+> 该轮 `/nav` 重复进入的幂等修复（见 `robot_api.py`）也已现场验证：第二次
+> `POST /nav on` 返回 `moved=false`，不再重跑锁头斜坡。
 
-更新：2026-12-01
+更新：2026-12-06
 状态：**Stage 0 链路、Stage 1 抬轮实测、Stage 2 启动冒烟、Stage 3 全栈静态验证均已通过**
 （D455 + RTAB-Map 视觉里程计正常；前进/后退/原地转轮速误差 ≤3%；Nav2 六节点
 在真实 odom TF 下全部 active、零 FATAL、costmap/速度链全通）；
@@ -198,16 +209,16 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
 > 看起来像 −3.14 m/s 的飞车。`motor_limits.decode_present_velocity()` 统一解码，
 > `motor_limits.wheel_steps_to_m_s()` 统一换算，`/motor` 返回 `velocity_m_s`。
 
-> **仍未目视确认**：+θ 指令对应物理左转还是右转。差速模式（平移=两轮反向、
-> 旋转=两轮同向）已用位置增量证明正确；若现场看到转向相反，在 bridge 上加
-> `--invert-angular` 即可，不需要改代码。这一项要在 Stage 3 闭环前定下来。
+> **已目视确认（2026-12-06 地面）**：+θ 指令对应物理**逆时针**（俯视左转）。
+> 差速模式（平移=两轮反向、旋转=两轮同向）用位置增量证明正确，地面 +10 °/s × 3 s
+> 实测逆时针约 30°，与轮子寄存器、odom 航向一致。**不要加 `--invert-angular`。**
 
 ### 通过标准
 
 - `curl -s :8090/status` 中 `nav=true`、`follow=false`、`nav_client=true`；
 - ~~0.1 m/s 指令下实际速度在 ±20%~~ **已通过**：0.05 m/s 稳态误差 ≤3%；
-- ~~方向正确~~ **差速模式已通过**：前进/后退两轮反向、旋转两轮同向；
-  +θ 对应物理左/右转待现场目视，必要时加 `--invert-angular`；
+- ~~方向正确~~ **差速模式与地面转向均已通过**：前进/后退两轮反向、旋转两轮同向；
+  +θ = 逆时针已地面目视确认（2026-12-06）；
 - 触发页面急停 / `curl -X POST :8090/estop` 后，bridge 收到 409 并退出，
   底盘不能自行恢复（**已通过**，运动中急停实测）；
 - 杀掉 bridge（Ctrl-C / `kill -9`）后 1 s 内停车（0.6 s 租约逻辑，待复测）。
