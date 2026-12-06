@@ -2309,6 +2309,45 @@ def test_nav2_params():
     good.append(check("goal sender uses action only",
                       "BasicNavigator" in goal_src and
                       "serial" not in goal_src.lower(), True))
+
+    # BasicNavigator.lifecycleShutdown() finalises every Nav2 node.  Calling it
+    # unconditionally made the stack unusable for a second goal (and for a 3x3 m
+    # loop that sends several).  It must sit behind an opt-in flag.
+    goal_tree = ast.parse(goal_src)
+    shutdown_calls = [
+        node for node in ast.walk(goal_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "lifecycleShutdown"
+    ]
+    guarded = any(
+        isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "shutdown"
+        and any(isinstance(inner, ast.Call)
+                and isinstance(inner.func, ast.Attribute)
+                and inner.func.attr == "lifecycleShutdown"
+                for inner in ast.walk(node))
+        for node in ast.walk(goal_tree)
+    )
+    good.append(check("goal sender leaves Nav2 running by default",
+                      len(shutdown_calls) == 1 and guarded
+                      and "--shutdown" in goal_src, True))
+
+    # In-place turns are not a path: a same-xy goal makes NavFn return a
+    # one-point, zero-length path and RPP degenerates.  The dedicated tool must
+    # drive the base through the robot_api envelope and always stop in finally.
+    spin_src = (ROOT / "scripts" / "nav" / "spin.py").read_text()
+    good.append(check("spin tool uses /nav/velocity only",
+                      "/nav/velocity" in spin_src and
+                      "serial" not in spin_src.lower(), True))
+    good.append(check("spin tool zeroes and releases in finally",
+                      "finally:" in spin_src and
+                      '"theta": 0.0' in spin_src and
+                      '{"on": False}' in spin_src, True))
+    good.append(check("spin tool caps the commanded angle",
+                      "MAX_ABS_DEG" in spin_src and
+                      "refusing" in spin_src, True))
     return all(good)
 
 

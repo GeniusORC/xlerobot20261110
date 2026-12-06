@@ -14,6 +14,12 @@ Pre-flight (every check must pass or the goal is refused):
 
 Then it waits for the action result and prints SUCCEEDED / FAILED / CANCELED
 with the travelled time.  Ctrl-C cancels the goal instead of leaving it active.
+The Nav2 stack is left running afterwards so several goals can be sent in one
+session; pass --shutdown to finalise the lifecycle nodes at the end.
+
+A goal that only changes yaw at the same x/y is not a path (NavFn returns a
+single-pose, zero-length path and Regulated Pure Pursuit degenerates).  Use
+scripts/nav/spin.py for a deliberate in-place turn instead.
 
 Usage (wheels raised first, then ground)::
 
@@ -23,6 +29,8 @@ Usage (wheels raised first, then ground)::
     python3 scripts/nav/send_goal.py --x 0.5 --y 0.0 --yaw 0.0
     # skip pre-flight only for diagnosing a half-up stack (never with wheels down):
     python3 scripts/nav/send_goal.py --x 0.3 --no-preflight
+    # end of session: stop the Nav2 lifecycle nodes too
+    python3 scripts/nav/send_goal.py --x 0.3 --shutdown
 """
 from __future__ import annotations
 
@@ -139,7 +147,7 @@ class GoalSender(Node):
 
     # -- goal ---------------------------------------------------------------
     def send(self, x: float, y: float, yaw: float, frame: str,
-             timeout_s: float) -> int:
+             timeout_s: float, shutdown: bool = False) -> int:
         from nav2_simple_commander.robot_navigator import BasicNavigator
 
         navigator = BasicNavigator(namespace="")
@@ -176,7 +184,13 @@ class GoalSender(Node):
         elapsed = time.monotonic() - started
         self.get_logger().info(
             f"result={name} elapsed={elapsed:.1f}s")
-        navigator.lifecycleShutdown()
+        # Leave the stack running by default: BasicNavigator.lifecycleShutdown()
+        # finalises every Nav2 node, so a multi-goal run (or a loop-closure test)
+        # would have to relaunch the whole stack between goals.  Shut down only
+        # when explicitly asked, e.g. at the end of an on-site session.
+        if shutdown:
+            navigator.lifecycleShutdown()
+            self.get_logger().info("Nav2 lifecycle shut down (--shutdown)")
         return 0 if result == TaskResult.SUCCEEDED else 1
 
 
@@ -191,6 +205,9 @@ def main(argv=None) -> int:
                     help="seconds; refuse if no point cloud is fresher than this")
     ap.add_argument("--no-preflight", action="store_true",
                     help="skip checks (diagnostics only, never with wheels down)")
+    ap.add_argument("--shutdown", action="store_true",
+                    help="finalise the Nav2 lifecycle nodes after the goal "
+                         "(default: leave the stack running)")
     args = ap.parse_args(argv)
 
     rclpy.init()
@@ -200,7 +217,8 @@ def main(argv=None) -> int:
             node.get_logger().error(
                 "pre-flight failed; no goal sent. Fix the items above.")
             return 2
-        return node.send(args.x, args.y, args.yaw, args.frame, args.timeout)
+        return node.send(args.x, args.y, args.yaw, args.frame, args.timeout,
+                         shutdown=args.shutdown)
     finally:
         node.destroy_node()
         if rclpy.ok():

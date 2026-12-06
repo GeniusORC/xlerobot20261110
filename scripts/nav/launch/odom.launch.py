@@ -103,8 +103,11 @@ def generate_launch_description():
             # node below with the parameters as separate tokens.
             "visual_odometry": "false",
             "localization": "false",
-            "rtabmap_viz": "false",
-            "rviz": "false",
+            # Visualisation is opt-in so the default bring-up stays headless
+            # (the robot usually runs without a display).  On-site, add
+            # rtabmap_viz:=true and/or rviz:=true to watch the map and pose.
+            "rtabmap_viz": LaunchConfiguration("rtabmap_viz"),
+            "rviz": LaunchConfiguration("rviz"),
             "database_path": database,
         }.items(),
     )
@@ -170,6 +173,12 @@ def generate_launch_description():
             default_value=PathJoinSubstitution(
                 [EnvironmentVariable("HOME"), ".ros", "xlerobot_nav.db"]),
             description="RTAB-Map database (map + loop closures)"),
+        DeclareLaunchArgument(
+            "rtabmap_viz", default_value="false",
+            description="open the RTAB-Map 3D viewer (on-site debugging)"),
+        DeclareLaunchArgument(
+            "rviz", default_value="false",
+            description="open the RTAB-Map RViz view (on-site debugging)"),
         realsense,
         static_tf,
         rgbd_odometry,

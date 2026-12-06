@@ -306,11 +306,30 @@ source /opt/ros/jazzy/setup.bash
 python3 scripts/nav/send_goal.py --x 0.3      # 先架空，再落地
 ```
 
+### 原地转 / 可视化（2026-12-06）
+
+- **原地转不要用同位置 Nav2 目标**：`x,y` 不变、只改 yaw 时 NavFn 返回**单点、
+  零长度路径**，RPP 的纯追踪几何退化，实测角速度只在 0 附近抖动（±0.08，最大
+  0.2 rad/s），既到不了 `rotate_to_heading_angular_vel=0.3`，也会
+  `Failed to make progress`。带位移的目标（0.6 m / 20 点）转向正常。
+  专用工具：`python3 scripts/nav/spin.py --deg 30 [--rate 10]`，走
+  `/nav/velocity` 安全包络，结束必发零速并退出导航模式；`+deg` 为逆时针。
+- **`send_goal.py` 默认不再拆栈**：以前每次结束都 `lifecycleShutdown()`，多目标
+  或 3×3 m 闭环必须重启 Nav2。现在默认保留栈，只有显式 `--shutdown` 才关。
+- **现场可视化**：默认无头；临时加 `rtabmap_viz:=true` 和/或 `rviz:=true`：
+
+  ```bash
+  ros2 launch scripts/nav/launch/odom.launch.py \
+      rtabmap_viz:=true rviz:=true
+  ```
+
+  RViz 使用 `rtabmap_launch` 自带的 `rgbd.rviz`（地图、TF、点云、轨迹）。
+
 ### Stage 3 全栈静态验证（2026-12-01，已通过，未发目标）
 
 把四层（`robot_api` → D455/RTAB-Map → `cmd_vel_bridge` → Nav2）全部拉起、
 **不发任何运动指令**，验证生命周期、TF、costmap 与速度链。这一轮抓到并修掉
-三个真实集成问题，全部固化进离线校验（`check.sh` 现 537 项）：
+三个真实集成问题，全部固化进离线校验（`check.sh` 现 547 项）：
 
 | # | 现象 | 根因 | 修复 |
 |---|---|---|---|
