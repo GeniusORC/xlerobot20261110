@@ -97,12 +97,53 @@ def generate_launch_description():
             # to make the two stacks meet without extra relay nodes.
             "namespace": "",
             "approx_sync": "true",
-            "visual_odometry": "true",
+            # The stock launch starts its own rgbd_odometry, but it can only
+            # forward RTAB-Map's native parameters as one argv token, which
+            # RTAB-Map cannot parse.  Disable it here and launch the odometry
+            # node below with the parameters as separate tokens.
+            "visual_odometry": "false",
             "localization": "false",
             "rtabmap_viz": "false",
             "rviz": "false",
             "database_path": database,
         }.items(),
+    )
+
+    # RTAB-Map odometry keeps the last good guess when a registration fails
+    # and, with Odom/ResetCountdown=0 (the upstream default), never resets.
+    # One bad frame -- somebody walking through the view, or a blank wall --
+    # is then fatal: the guess runs away to hundreds of metres,
+    # odom->base_link stops being published and the whole Nav2 TF tree splits
+    # in two (map/odom vs base_link).  That surfaces as costmap "message
+    # filter" drops and planner extrapolation errors.  Reset after one
+    # consecutive failure so the stack recovers by itself, and keep a few
+    # more GFTT corners for the low-texture walls here.
+    rgbd_odometry = Node(
+        package="rtabmap_odom",
+        executable="rgbd_odometry",
+        name="rgbd_odometry",
+        output="screen",
+        emulate_tty=True,
+        parameters=[{
+            "frame_id": base_frame,
+            "odom_frame_id": "odom",
+            "publish_tf": True,
+            "approx_sync": True,
+            "wait_for_transform": 0.2,
+            "always_process_most_recent_frame": True,
+            "qos": 0,
+        }],
+        remappings=[
+            ("rgb/image", "/camera/camera/color/image_raw"),
+            ("depth/image", "/camera/camera/aligned_depth_to_color/image_raw"),
+            ("rgb/camera_info", "/camera/camera/color/camera_info"),
+            ("odom", "odom"),
+        ],
+        arguments=[
+            "--Odom/ResetCountdown", "1",
+            "--Vis/MaxFeatures", "1500",
+            "--Vis/MinInliers", "15",
+        ],
     )
 
     return LaunchDescription([
@@ -131,5 +172,6 @@ def generate_launch_description():
             description="RTAB-Map database (map + loop closures)"),
         realsense,
         static_tf,
+        rgbd_odometry,
         rtabmap,
     ])
