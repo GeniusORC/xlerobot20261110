@@ -51,7 +51,13 @@ class WheelOdom(Node):
         super().__init__("xlerobot_wheel_odom")
         self.api = api
         self.args = args
-        self.x = 0.0
+        # RTAB-Map (rtabmap_ros Rtabmap.cpp::process) treats an *exactly*
+        # identity odometry pose as "odometry was reset" and increments the
+        # map id on every processed frame.  Parked at the origin that split one
+        # map into 600+ sessions and ballooned the DB (seen 2026-12-07), so
+        # start 1 mm off the origin: far below any real accuracy claim, and
+        # enough that isIdentity() is false.
+        self.x = 0.001
         self.y = 0.0
         self.theta = 0.0
         self.last_left = None
@@ -87,6 +93,14 @@ class WheelOdom(Node):
         right = int(sample.get("right", 0))
         radius = float(sample.get("wheel_radius_m", 0.0635))
         wheelbase = float(sample.get("wheelbase_m", 0.414))
+        if self.args.wheelbase > 0.0:
+            # Calibrated *effective* track.  2026-12-07: a closed-loop 45 deg
+            # turn was registered against the depth cloud as 35.2 deg (+45)
+            # and 34.7 deg (-45), so the API geometry 0.414 over-estimates
+            # yaw by ~31 % on this floor (caster drag / wheel slip while
+            # pivoting).  0.543 makes a closed-loop turn land within ~1 deg
+            # of its target without restarting robot_api.
+            wheelbase = self.args.wheelbase
         steps = int(sample.get("steps_per_rev", 4096))
 
         if self.last_left is None:
@@ -132,18 +146,28 @@ class WheelOdom(Node):
         # this matrix into the link information matrix, and a zero variance on
         # an axis (z / roll / pitch are unmodelled here) becomes an infinite
         # information term that crashes it in Link::setInfMatrix().
-        msg.pose.covariance[0] = 0.01 ** 2      # x
-        msg.pose.covariance[7] = 0.01 ** 2      # y
-        msg.pose.covariance[14] = 1e3           # z (unobserved)
-        msg.pose.covariance[21] = 1e3           # roll (unobserved)
-        msg.pose.covariance[28] = 1e3           # pitch (unobserved)
-        msg.pose.covariance[35] = 0.02 ** 2     # yaw
-        msg.twist.covariance[0] = 0.05 ** 2     # vx
-        msg.twist.covariance[7] = 0.05 ** 2     # vy
-        msg.twist.covariance[14] = 1e3          # vz (unobserved)
-        msg.twist.covariance[21] = 1e3          # wx (unobserved)
-        msg.twist.covariance[28] = 1e3          # wy (unobserved)
-        msg.twist.covariance[35] = 0.10 ** 2    # wz
+        # Keep these small but *sane*: RTAB-Map warns "Very large angular
+        # variance (1000)" and its graph optimization then fails on a value
+        # like 1e3, which left map->odom tilted ~57 deg and the grid map a
+        # blob (seen 2026-12-07).  The base is planar, so z/roll/pitch are
+        # tightly constrained by construction, not unknown.
+        # 0.005 rad / 3 mm per update.  RTAB-Map treats an odometry variance
+        # of 4e-4 (0.02^2, the first value tried) as "high variance" and
+        # increments the map id on *every* update, which split the map into
+        # 632 sessions while the base was parked (seen 2026-12-07).  Keeping
+        # the max diagonal below 1e-4 avoids that reset path.
+        msg.pose.covariance[0] = 0.003 ** 2     # x
+        msg.pose.covariance[7] = 0.003 ** 2     # y
+        msg.pose.covariance[14] = 0.003 ** 2    # z
+        msg.pose.covariance[21] = 0.005 ** 2    # roll
+        msg.pose.covariance[28] = 0.005 ** 2    # pitch
+        msg.pose.covariance[35] = 0.003 ** 2    # yaw
+        msg.twist.covariance[0] = 0.005 ** 2    # vx
+        msg.twist.covariance[7] = 0.005 ** 2    # vy
+        msg.twist.covariance[14] = 0.005 ** 2   # vz
+        msg.twist.covariance[21] = 0.005 ** 2   # wx
+        msg.twist.covariance[28] = 0.005 ** 2   # wy
+        msg.twist.covariance[35] = 0.005 ** 2   # wz
         self.pub.publish(msg)
 
         tf = TransformStamped()
@@ -174,6 +198,9 @@ def main(argv=None) -> int:
                     help="HTTP poll / publish rate in Hz (default 20)")
     ap.add_argument("--timeout", type=float, default=0.4,
                     help="HTTP timeout in seconds (default 0.4)")
+    ap.add_argument("--wheelbase", type=float, default=0.0,
+                    help="override the effective track (m); 0 = use the "
+                         "value robot_api reports")
     args = ap.parse_args(argv)
 
     if args.rate <= 0:

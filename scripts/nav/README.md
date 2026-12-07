@@ -70,7 +70,11 @@ D455 装在 360° 头部上。现在 `odom → base_link` 来自轮式编码器�
 | 文件 | 作用 |
 |---|---|
 | `scripts/nav/launch/odom.launch.py` | D455 + 静态 TF + RTAB-Map；`odom_source` 选 `wheel`（默认）或 `rgbd` |
-| `scripts/nav/wheel_odom.py` | 只读轮式里程计：`robot_api /base/odom` → `/odom` + `odom→base_link` |
+| `scripts/nav/wheel_odom.py` | 只读轮式里程计：`robot_api /base/odom` → `/odom` + `odom→base_link`；`--wheelbase` 可覆盖有效轮距（本场地 0.543） |
+| `scripts/nav/front_guard.py` | 前方净空护栏：D455 点云走廊 `min_z` < `--stop-m` 即 `POST /nav off`（latching），让任何速度客户端收到 409；状态写 `/tmp/xlerobot_front_guard.json` |
+| `scripts/nav/lap_map.py` | 守护式建图往返：走 `/nav/velocity`，每段直行前查护栏净空（需 `dist+clearance`），转向按整段扫角超时、无进展即中止；异常结束必发零速并 `nav off` |
+| `scripts/nav/stop_now.sh` | 任意终端软急停：零速 + 关 nav/follow；`--estop` 上锁到 `/reset`。**不是硬件急停**（见 §9.4） |
+| `scripts/nav/estop_key.sh` | 桌面 F12 钩子：调 `stop_now.sh --estop` 并弹通知 |
 | `scripts/nav/wheel_odom_math.py` | 纯函数：编码器计数→`(ds, dθ)`，含 4096 回绕（离线可测） |
 | `scripts/nav/launch/nav2.launch.py` + `config/nav2_params.yaml` | Nav2 六节点与 costmap/collision_monitor 参数 |
 | `scripts/nav/cmd_vel_bridge.py` | ROS 2 `/cmd_vel` → `robot_api /nav/velocity`，带租约与限速 |
@@ -243,10 +247,6 @@ ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist \
 
 ---
 
-## 5. Stage 2：Nav2（尚未实现）
-
-计划：
-
 ## 5. Stage 2：Nav2（脚手架已就位，未闭环）
 
 参数与 launch 已在 Stage 1 通过后写入，并做过**不带底盘的启动冒烟**：
@@ -397,7 +397,7 @@ python3 scripts/nav/spin.py --deg 30
 |---|---|---|
 | `navigation.head_tilt` | `-63.6`（平视） | 锁头后看画面：应能看到 0.5–3 m 前方地面与障碍 |
 | `camera_pitch_deg` | `0.0` | 锁头后用水平仪/标定板测相机俯仰；Stage 1 前必须填 |
-| `camera_z_m` | `1.05` | 卷尺量 D455 光心高度 |
+| `camera_z_m` | `1.09` | 卷尺量 D455 光心高度（2026-12-07 实测 1.090 m） |
 | `camera_y_m` / `x_m` | `0.0` | 光心相对底盘中心的前后/左右偏移 |
 | 底盘 footprint | 未测 | 含手臂的最外沿 |
 | `--invert-angular` | **不需要** | +θ=CCW 已地面目视确认（2026-12-06） |
@@ -447,9 +447,91 @@ planner 报 extrapolation 错误。`odom.launch.py` 已用
 常在异常杀掉驱动后出现。修复（不需要重启机器）：
 
 ```bash
-echo 123456 | sudo -S sh -c 'echo 0 > /sys/bus/usb/devices/2-3/authorized; \
+sudo sh -c 'echo 0 > /sys/bus/usb/devices/2-3/authorized; \
   sleep 1; echo 1 > /sys/bus/usb/devices/2-3/authorized'
 ```
 
 随后重启 `odom.launch.py`，用深度中位数（约 1–5 m）确认恢复。
 `2-3` 是当前 D455 的 USB 端口；换口后先用 `dmesg | grep -i realsense` 找端口。
+
+### 8.4 手动 `/nav/velocity` 测速与 bridge 不能同时跑
+
+`cmd_vel_bridge.py` 在导航模式下以 10 Hz 持续 POST `/nav/velocity`；Nav2 没有
+目标时它发的是零速。此时若另一个脚本（`spin.py`、临时 move_test、另一条
+`curl` 循环）也直接 POST `/nav/velocity`，两个客户端会交替覆盖，轮子只得到
+很短的脉冲，看起来像“轮子不转、里程计只有几毫米”。
+
+2026-12-07 14:31 的 2 s 前进测试就是这种情况：`DELTA_LEFT +32 /
+DELTA_RIGHT −10`（约 2 mm），而同一时刻 bridge 正在运行并在发零速。
+该测试每 0.25 s 才发一次（4 Hz），bridge 每 0.1 s 发一次零速（10 Hz）；
+后者占多数时轮子只得到零星脉冲，所以是 2 mm 而不是 5 cm。
+重新在**没有第二个客户端**的情况下测，才能判断底盘是否真的不动。
+
+规则：**同一时刻只允许一个 `/nav/velocity` 客户端**。手动测速前先停掉
+bridge（`systemctl --user stop xlerobot-nav-bridge` 或 Ctrl-C），确认
+`/status` 的 `nav=false`，再按测试脚本自己的流程开 `/nav` 并发速度；
+结束后发零速并 `nav off`。
+
+### 8.5 不要在 RTAB-Map 写库时用 sqlite3 读活库
+
+`~/.ros/xlerobot_nav.db` 是活动库，RTAB-Map 持续在写；直接 `sqlite3` 读会撞上
+`database is locked`（2026-12-07 18:43 RTAB-Map 因此 FATAL 崩溃，库只剩 1 节点）。
+要看闭合/统计，**先 `cp` 一个副本**再离线读（如 `db_report.py`）。字段坑：
+`Node.Pose` 是 3×4 行主序，平移在 `v[3]/v[7]/v[11]`；`Link` 列是
+`from_id, to_id, type, transform`（`From`/`To` 是 SQLite 保留字，要加引号）。
+另外**搬车时不要开着建图栈**：手搬会被当成重访，虽然回环门限会拒（见 §9.3），
+但会污染里程计/地图尾部，得归档清库重启。
+
+---
+
+## 9. 2026-12-07 守护式建图往返与回环闭合（现场实测）
+
+### 9.1 为什么加护栏（`front_guard.py`）
+
+建图和 Nav2 都信任里程计，而里程计会欠转/过转（本场地要用 0.543 m 有效轮距才把
+4×90° 原地转回正到 0.7° 内）；一次航向偏差就够把车撞墙。所以加一个**独立于 Nav2**
+的净空护栏：
+
+- 只看 D455 点云，一条 1.0 m 宽的前方走廊（相机高 1.09 m、水平，<1.8 m 内走廊里
+  不可能是地面，只能是墙/家具/人/宠物）；
+- 走廊 `min_z` 跌破 `--stop-m`（默认 0.60 m）就 `POST /nav {"on":false}` 并 **latch**，
+  之后任何还在发 `/nav/velocity` 的客户端都会收到 409 → 全部停下；
+- 状态写 `/tmp/xlerobot_front_guard.json`（`min_z` / `latched` / 时间戳），
+  `lap_map.py` 每段直行前读它；
+- 不碰串口、不直接发速度，`robot_api` 的安全包络仍是最后一道。
+
+### 9.2 守护式往返（`lap_map.py`）
+
+走 `/nav/velocity`（同一时刻唯一客户端，见 §8.4）。每段直行前
+`require_free_space(dist, 0.35, 2.5)`：护栏 `min_z` 需 ≥ `dist + 0.35`，否则**原地拒、
+不倒车**；转向按整段扫角给超时、无进展即中止；任何异常结束必发零速并 `nav off`。
+
+### 9.3 2026-12-07 实测与回环证据
+
+在 10 m × 3 m 场地、`front_guard` 守护下跑了 360° 原地全景 + 1.8 m 外伸（走 0° 那条
+2.56 m 走廊，不横移、不碰 0.73 m 那侧墙）。归档库
+`~/.ros/xlerobot_nav_outback18_20261207.db`（35 M）：77 关键帧、80 节点、
+**21 条回环闭合（type=1）**：
+
+- **9 条原地重访**（帧 703–719 → 节点 1，位移 ≈0 m，闭合残差 ≤0.14 m）——起点原地
+  转向时的自匹配；
+- **12 条带位移**（帧 918–955 → 早期关键帧 638/640，map 位移 0.15 → 1.79 m）——外伸腿
+  重看到起点区域时按**递增距离**闭合，证明回环匹配确实跟上了底盘位移。
+
+**回环门限可信性的直接证据**：把车**手搬**回原点时栈仍开着，RTAB-Map 连续生成
+`3314→717`、`3321→717` 等闭合候选，**全部被拒**（平移 ~0.9 m、航向 ~141°，
+24–37× `RGBD/OptimizeMaxError` 的 3σ 门限）。真的重访会被接受（上面 21 条），
+假的重访（手搬）会被拒——这条比“能闭合”更值钱。
+
+### 9.4 诚实边界（仍未验证 / 仍是临时值）
+
+- 机器人**并未真正走回原点**：回程因护栏只读到 2.07 / 1.58 m 被拒，之后是**手动搬回**。
+  所以这是“回环在带位移下被触发 + 假回环被拒”，**不是**“走出去再走回来、量原点残差”
+  的闭环精度测试。**3×3 m 闭环、走回原点的残差、真机 footprint 仍未做。**
+- **独立硬件 deadman/急停尚未实现**：2026-12-07 17:31 笔记本断电时机器人被确认**直行**
+  （最后一条 x 速度残留在舵机里，控制进程与 0.6 s 软件租约随笔记本一起消失）。现在的
+  `stop_now.sh` / `estop_key.sh` 都是**软急停**（依赖笔记本 + 人在场），本机的物理急停
+  只是底盘电源开关 / 电池接头。实现独立 deadman 前，任何自主运动必须有人守在车旁、
+  急停在手。
+- `nav2_params.yaml` 的 `allow_unknown:true` 仍是临时值，footprint 仍是 `±0.45 × ±0.35 m`
+  保守占位；Nav2 尚未在本张干净地图上启动过。

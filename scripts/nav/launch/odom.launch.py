@@ -122,6 +122,19 @@ def generate_launch_description():
             # node below with the parameters as separate tokens.
             "visual_odometry": "false",
             "localization": "false",
+            # base_link sits only ~4 cm above the floor, so RTAB-Map's default
+            # Grid/MaxGroundHeight=0.0 labels the floor itself as an obstacle
+            # whenever depth noise crosses zero -- the grid then fills into a
+            # 13 x 10 m black blob (seen 2026-12-07).  Treat anything below
+            # 10 cm as ground and cap the obstacle height and ray range.
+            # Keeping unlinked nodes writes a fresh "weight=-9" frame every
+            # second while the robot is stationary (466 MB in one 1.4 m lap on
+            # 2026-12-07) and feeds noise-only loop-closure candidates.  Only
+            # keep the keyframes that actually join the graph.
+            "args": "--Grid/MaxGroundHeight 0.10 "
+                    "--Grid/MaxObstacleHeight 1.60 "
+                    "--Grid/RangeMax 4.0 "
+                    "--Mem/NotLinkedNodesKept false",
             # Visualisation is opt-in so the default bring-up stays headless
             # (the robot usually runs without a display).  On-site, add
             # rtabmap_viz:=true and/or rviz:=true to watch the map and pose.
@@ -172,7 +185,8 @@ def generate_launch_description():
     # Encoder odometry.  Read-only observer: it polls robot_api over loopback
     # and never opens a bus or commands motion.
     wheel_odom = ExecuteProcess(
-        cmd=["python3", _WHEEL_ODOM, "--rate", "20"],
+        cmd=["python3", _WHEEL_ODOM, "--rate", "20",
+             "--wheelbase", LaunchConfiguration("wheelbase_m")],
         output="screen",
         condition=IfCondition(is_wheel),
     )
@@ -187,8 +201,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "camera_y_m", default_value="0.0"),
         DeclareLaunchArgument(
-            "camera_z_m", default_value="1.05",
-            description="measured D455 optical centre height"),
+            "camera_z_m", default_value="1.09",
+            description="measured D455 optical centre height (2026-12-07: "
+                        "1.090 m; 1.05 left map->base_link 4.9 cm high)"),
         DeclareLaunchArgument(
             "camera_pitch_deg", default_value="0.0",
             description="measured camera pitch with the head locked"),
@@ -200,6 +215,12 @@ def generate_launch_description():
             "odom_source", default_value="wheel",
             description="'wheel' (robot_api encoder odometry) or 'rgbd' "
                         "(RTAB-Map D455 visual odometry, for comparison)"),
+        DeclareLaunchArgument(
+            "wheelbase_m", default_value="0.543",
+            description="effective track used by wheel odometry; measured "
+                        "2026-12-07 by depth registration: a closed-loop "
+                        "45 deg turn moved the body 34.9 deg, so the API "
+                        "geometry 0.414 over-reports yaw by 29 %"),
         DeclareLaunchArgument(
             "database_path",
             default_value=PathJoinSubstitution(
