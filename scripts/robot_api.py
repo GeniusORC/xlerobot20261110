@@ -1330,6 +1330,38 @@ def motor_read(bus_n, mid):
     return jsonify(data)
 
 
+@app.get("/base/odom")
+def base_odom():
+    """Raw base-wheel encoder counts plus the geometry needed to integrate them.
+
+    Kept as *counts*, not a pose: the ROS node owns the integration so the
+    math can be unit-tested offline (``scripts/nav/wheel_odom_math.py``) and
+    so a stalled observer can never "lose" distance -- the next sample simply
+    integrates the full delta.  ``robot_api`` remains the only component that
+    opens the servo bus.
+
+    Added 2026-12-06 because the D455 RGB-D odometry underestimated slow
+    translation by ~30x; Nav2 needs an odometry source that follows the wheels.
+    """
+    if ROBOT is None or not get_state().get("connected"):
+        return jsonify({"error": "robot not connected"}), 503
+    try:
+        pos = _rmw(ROBOT.bus2.sync_read, "Present_Position",
+                   ROBOT.base_motors, normalize=False)
+    except Exception as exc:  # noqa: BLE001 - report the bus error to the caller
+        return jsonify({"error": f"wheel read failed: {exc}"}), 503
+    left = int(pos.get("base_left_wheel", 0))
+    right = int(pos.get("base_right_wheel", 0))
+    return jsonify({
+        "left": left,
+        "right": right,
+        "stamp": time.time(),
+        "wheel_radius_m": float(CFG["robot"]["wheel_radius_m"]),
+        "wheelbase_m": float(CFG["robot"]["wheelbase_m"]),
+        "steps_per_rev": 4096,
+    })
+
+
 @app.post("/motor")
 def motor_write():
     """Jog / torque / change-ID for one motor.

@@ -23,21 +23,23 @@
 > 该轮 `/nav` 重复进入的幂等修复（见 `robot_api.py`）也已现场验证：第二次
 > `POST /nav on` 返回 `moved=false`，不再重跑锁头斜坡。
 
-更新：2026-12-06
-状态：**Stage 0 链路、Stage 1 抬轮实测、Stage 2 启动冒烟、Stage 3 全栈静态验证均已通过**
-（D455 + RTAB-Map 视觉里程计正常；前进/后退/原地转轮速误差 ≤3%；Nav2 六节点
-在真实 odom TF 下全部 active、零 FATAL、costmap/速度链全通）；
-**闭环导航（Stage 3 发目标移动）尚未做，导航目标从未下发过**。
-舵机总线 2026-12-01 现场 `bus_health.py` 16/16、约 11.8–12.1 V。
+更新：2026-12-07
+状态：**Stage 0 链路、Stage 1 抬轮/地面转向、Stage 2 启动冒烟、Stage 3 全栈静态验证均已通过**；
+2026-12-06 起 `odom → base_link` 默认改由**轮式编码器**发布
+（`robot_api /base/odom` → `scripts/nav/wheel_odom.py`），RTAB-Map 只负责建图/定位，
+D455 视觉里程计保留为 `odom_source:=rgbd` 的对照模式。0.30 m 短目标已成功；
+**3 m × 3 m 闭环导航与真机 footprint 仍未做**。
+舵机总线 2026-12-07 现场 16/16、约 11.9 V、最高 33 °C。
 对应路线图：`docs/plan_nav2_vla.md` §6。
 
 ---
 
 ## 0. 已定策略：导航时锁头
 
-D455 装在 360° 头部上，而 RTAB-Map 把**相机**当作唯一的里程计来源。
-如果导航时头部还在跟随/扫视，`camera_link → base_link` 一直在变，
-视觉里程计会把“头部转动”误当成“底盘运动”。
+D455 装在 360° 头部上。现在 `odom → base_link` 来自轮式编码器，头部转动不再
+直接污染 `odom`；但 D455 仍是 costmap/建图的唯一传感器，头部一动
+`camera_link → base_link` 就变，点云会被投影到错误位置。因此导航时仍须锁头；
+`odom_source:=rgbd` 对照模式下，头部转动还会直接破坏视觉里程计。
 
 因此导航模式（`POST /nav {"on": true}`）会：
 
@@ -67,10 +69,15 @@ D455 装在 360° 头部上，而 RTAB-Map 把**相机**当作唯一的里程计
 
 | 文件 | 作用 |
 |---|---|
-| `scripts/nav/launch/odom.launch.py` | D455 + 静态 TF + RTAB-Map 视觉里程计（不控制底盘） |
+| `scripts/nav/launch/odom.launch.py` | D455 + 静态 TF + RTAB-Map；`odom_source` 选 `wheel`（默认）或 `rgbd` |
+| `scripts/nav/wheel_odom.py` | 只读轮式里程计：`robot_api /base/odom` → `/odom` + `odom→base_link` |
+| `scripts/nav/wheel_odom_math.py` | 纯函数：编码器计数→`(ds, dθ)`，含 4096 回绕（离线可测） |
+| `scripts/nav/launch/nav2.launch.py` + `config/nav2_params.yaml` | Nav2 六节点与 costmap/collision_monitor 参数 |
 | `scripts/nav/cmd_vel_bridge.py` | ROS 2 `/cmd_vel` → `robot_api /nav/velocity`，带租约与限速 |
+| `scripts/nav/send_goal.py` | 唯一发 Nav2 目标的入口，三项预检；默认不拆栈 |
+| `scripts/nav/spin.py` | 原地转专用：走 `/nav/velocity` 安全包络，避免 Nav2 零长度路径退化 |
 | `scripts/nav/nav_math.py` | 纯函数：Twist→(m/s, deg/s)、限幅、指令超时（离线可测） |
-| `scripts/robot_api.py` | `POST /nav`、`POST /nav/velocity`、锁头、409 互斥 |
+| `scripts/robot_api.py` | `POST /nav`、`POST /nav/velocity`、`GET /base/odom`、锁头、409 互斥 |
 
 ---
 
@@ -92,12 +99,15 @@ fuser -v /dev/video0 2>/dev/null
 
 ---
 
-## 3. Stage 0：只验证视觉里程计（不需要底盘供电）
+## 3. Stage 0：视觉里程计对照（`odom_source:=rgbd`）
+
+> 默认 `odom_source:=wheel` 需要 `robot_api` 与底盘供电。本节只在没有底盘、
+> 或要与轮式里程计对比时使用，启动时显式加 `odom_source:=rgbd`。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 
-ros2 launch scripts/nav/launch/odom.launch.py \
+ros2 launch scripts/nav/launch/odom.launch.py odom_source:=rgbd \
   database_path:=$HOME/.ros/xlerobot_stage0.db
 ```
 
@@ -142,8 +152,9 @@ ros2 run tf2_ros tf2_echo map base_link
 ### 已知限制
 
 - D455 最小深度约 0.4 m，近处盲区；导航速度必须低。
-- 没有轮式编码器：尺度完全来自深度，长走廊会漂；靠回环闭合修正。
-- 未启用 IMU 融合；Stage 0 先验证纯 RGB-D，再决定是否加 `imu_topic`。
+- 轮式里程计没有绝对参考：一圈内够准，长距离仍会漂；靠 RTAB-Map 回环/定位修正。
+- 视觉模式（`odom_source:=rgbd`）的尺度来自深度，低纹理/长走廊会漂；本页保留它作为对照。
+- 默认不启用 IMU 融合；D455 的 Motion Module 在本机曾报硬件错误，IMU 不可依赖。
 
 ---
 
@@ -362,14 +373,17 @@ PASS。**导航目标仍未下发过，闭环移动未测。**
 
 ```bash
 ./scripts/stop_demo.sh                      # 释放 D455
+./scripts/start_demo.sh --nav               # 终端 1：robot_api（/base/odom 的后端）
 source /opt/ros/jazzy/setup.bash
-ros2 launch scripts/nav/launch/odom.launch.py        # 终端 1
-./scripts/start_demo.sh --nav                        # 终端 2
+ros2 launch scripts/nav/launch/odom.launch.py        # 终端 2：D455 + wheel odom + RTAB-Map
+# 先确认 /odom ~20 Hz、odom→base_link 存在，再起 Nav2
 # --max-angular 单位是度/秒：17 deg/s ≈ 0.3 rad/s，低于 20 deg/s 包络
-python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.20 --max-angular 17.0
-ros2 launch scripts/nav/launch/nav2.launch.py        # 终端 3
+python3 scripts/nav/cmd_vel_bridge.py --max-linear 0.10 --max-angular 17.0  # 终端 3
+ros2 launch scripts/nav/launch/nav2.launch.py        # 终端 4
 # 发目标（先用 send_goal.py 的预检，再架空、最后落地）：
 python3 scripts/nav/send_goal.py --x 0.3
+# 原地转用 spin.py，不要发同位置只改 yaw 的 Nav2 目标：
+python3 scripts/nav/spin.py --deg 30
 # 等价的原生命令（无预检，仅调试用）：
 # ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
 #   "{pose: {header: {frame_id: map}, pose: {position: {x: 0.3, y: 0.0, z: 0.0}}}}"
@@ -386,7 +400,7 @@ python3 scripts/nav/send_goal.py --x 0.3
 | `camera_z_m` | `1.05` | 卷尺量 D455 光心高度 |
 | `camera_y_m` / `x_m` | `0.0` | 光心相对底盘中心的前后/左右偏移 |
 | 底盘 footprint | 未测 | 含手臂的最外沿 |
-| `--invert-angular` | 未定 | 抬轮发 +z，确认左转 |
+| `--invert-angular` | **不需要** | +θ=CCW 已地面目视确认（2026-12-06） |
 
 ---
 
@@ -395,4 +409,47 @@ python3 scripts/nav/send_goal.py --x 0.3
 - 不在 Stage 2 闭环验证前宣称“能自主导航”；Nav2 参数冒烟通过只代表配置可加载；
 - 不让 Nav2 绕过 `robot_api` 直接驱动舵机；
 - 不在头部未锁、或跟踪进程仍在跑时建图；
-- 不把视觉里程计说成“可信轮式里程计”；长距离仍会漂。
+- 不把视觉里程计当成轮式里程计；两种 odom 都要靠回环/外部真值校正。
+
+---
+
+## 8. 已知坑（2026-12-07 补充）
+
+### 8.1 RTAB-Map 因 odom 协方差为 0 崩溃
+
+现象：`rtabmap` 启动几秒后
+`terminate called ... Link.cpp:138::setInfMatrix() Condition
+(uIsFinite(infMatrix.at<double>(1,1)) ...)`，进程 `exit -6`。
+根因：`wheel_odom.py` 早期只填了 pose/twist 的 x、y、yaw 方差，z / roll / pitch
+仍是 0；RTAB-Map 对协方差求逆得到无穷大信息量。
+修复：6×6 对角全部填有限非零值（未建模轴用 `1e3`），见 `wheel_odom.py`
+的 `msg.pose.covariance[...]` / `msg.twist.covariance[...]`。换任何新 odom 源都要满足。
+
+### 8.2 视觉里程计 `Odom/ResetCountdown=0` 会把 TF 树劈成两半
+
+仅 `odom_source:=rgbd` 相关。RTAB-Map 默认失败后保留上一次猜测且永不重置；
+一帧坏图（人走过、白墙）就会让估计跑到几百米外，`odom→base_link` 停止发布，
+`map/odom` 与 `base_link` 分成两棵树，costmap 报
+“Message Filter dropping message … earlier than all the data in the transform cache”，
+planner 报 extrapolation 错误。`odom.launch.py` 已用
+`--Odom/ResetCountdown 1` 让它在一次连续失败后自动重置（日志会出现
+“Odometry automatically reset to latest computed pose!”）。
+
+> `ros2 param get /rgbd_odometry Odom/ResetCountdown` 仍显示 ROS 参数默认值，
+> 因为原生 RTAB-Map 参数不走 ROS 参数服务器；以进程命令行和日志为准。
+> 另外 `rtabmap.launch.py` 的 `odom_args` 会把多个 `--参数 值` 合成**一个** argv，
+> RTAB-Map 解析不了；必须像本仓库一样用独立 `Node(arguments=[...])`，
+> 或每个 `--参数=值` 单独一个 token。
+
+### 8.3 D455 深度整幅无效时先做 USB re-authorize
+
+现象：`aligned_depth_to_color` 有图像但有效像素≈0（大量 65535），彩色正常。
+常在异常杀掉驱动后出现。修复（不需要重启机器）：
+
+```bash
+echo 123456 | sudo -S sh -c 'echo 0 > /sys/bus/usb/devices/2-3/authorized; \
+  sleep 1; echo 1 > /sys/bus/usb/devices/2-3/authorized'
+```
+
+随后重启 `odom.launch.py`，用深度中位数（约 1–5 m）确认恢复。
+`2-3` 是当前 D455 的 USB 端口；换口后先用 `dmesg | grep -i realsense` 找端口。

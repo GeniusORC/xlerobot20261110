@@ -2210,6 +2210,75 @@ def test_nav_math():
     return all(good)
 
 
+def test_wheel_odom():
+    """Encoder odometry math and the robot_api/launch glue (no ROS needed)."""
+    import math
+
+    sys.path.insert(0, str(ROOT / "scripts" / "nav"))
+    import wheel_odom_math as wm
+
+    radius = 0.0635
+    wheelbase = 0.414
+    m_per_count = 2.0 * math.pi * radius / 4096
+
+    good = []
+    good.append(check("odom wrap +1", wm.wrap_count(1), 1))
+    good.append(check("odom wrap -1", wm.wrap_count(-1), -1))
+    good.append(check("odom wrap 4095->0", wm.wrap_count(0 - 4095), 1))
+    good.append(check("odom wrap 0->4095", wm.wrap_count(4095 - 0), -1))
+
+    def pose(dl, dr, n=1):
+        return wm.integrate_pose(0.0, 0.0, 0.0, dl, dr, radius, wheelbase)
+
+    # Forward: left count +, right count - (mirrored mounting).
+    x, y, th, ds, dth = pose(1000, -1000)
+    good.append(check("odom forward ds", round(ds, 4),
+                      round(1000 * m_per_count, 4)))
+    good.append(check("odom forward straight", abs(dth) < 1e-9, True))
+    good.append(check("odom forward +x", x > 0.09, True))
+
+    # CCW: both counts increase.
+    x, y, th, ds, dth = pose(1000, 1000)
+    good.append(check("odom ccw no translation", abs(ds) < 1e-9, True))
+    good.append(check("odom ccw +theta", dth > 0.4, True))
+
+    # Backward: left count -, right count +.
+    x, y, th, ds, dth = pose(-1000, 1000)
+    good.append(check("odom reverse ds", ds < -0.09, True))
+
+    # One metre forward, accumulated in sub-half-turn samples like the 20 Hz
+    # node sees, must integrate to ~1 m rather than a wrapped fraction.
+    total = int(round(1.0 / m_per_count))
+    x = y = th = 0.0
+    for chunk in [500] * (total // 500) + [total % 500]:
+        if chunk:
+            x, y, th, ds, dth = wm.integrate_pose(
+                x, y, th, chunk, -chunk, radius, wheelbase)
+    good.append(check("odom 1 m x", round(x, 2), 1.0))
+    good.append(check("odom 1 m y", round(y, 3), 0.0))
+
+    api_src = (ROOT / "scripts" / "robot_api.py").read_text()
+    good.append(check("odom api route", '@app.get("/base/odom")' in api_src, True))
+    launch_src = (ROOT / "scripts" / "nav" / "launch" /
+                  "odom.launch.py").read_text()
+    good.append(check("odom launch arg", 'default_value="wheel"' in launch_src,
+                      True))
+    good.append(check("odom launch script", "wheel_odom.py" in launch_src, True))
+
+    # RTAB-Map inverts the covariance into a link information matrix and
+    # aborts with "Linear information ... = inf" if any diagonal variance is
+    # zero, so every pose/twist diagonal must be assigned a positive value.
+    node_src = (ROOT / "scripts" / "nav" / "wheel_odom.py").read_text()
+    diag = (0, 7, 14, 21, 28, 35)
+    good.append(check(
+        "odom pose covariance 6/6",
+        all(f"msg.pose.covariance[{i}] = " in node_src for i in diag), True))
+    good.append(check(
+        "odom twist covariance 6/6",
+        all(f"msg.twist.covariance[{i}] = " in node_src for i in diag), True))
+    return all(good)
+
+
 def test_nav2_params():
     """Stage 2 Nav2 parameter file: safety envelope without a ROS install."""
     import importlib.util
@@ -2647,6 +2716,7 @@ def main():
                test_demo_record(),
                test_log_events(),
                test_nav_math(),
+               test_wheel_odom(),
                test_nav2_params(),
                test_lock_head_settle(),
                test_nav_reentry_idempotent(),

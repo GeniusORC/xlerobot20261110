@@ -1,30 +1,45 @@
-"""Stage 0: D455 + RTAB-Map visual odometry only (no Nav2, no motion).
+"""Stage 0: D455 + odometry + RTAB-Map SLAM (no Nav2, no motion).
 
 Bring-up:
   * RealSense D455 (aligned depth, point cloud, IMU)
   * static base_link -> camera_link (translation + configurable pitch)
-  * RTAB-Map visual odometry + SLAM, headless
+  * odometry + RTAB-Map SLAM, headless
 
-Nothing here commands the base.  Push the robot by hand (or carry the camera)
-through a loop and check that map -> odom -> base_link closes.
+``odom_source`` selects the odometry that publishes ``odom->base_link``:
+
+* ``wheel`` (default): integrate the two base encoders through
+  ``robot_api /base/odom``.  This is the source that actually follows the
+  base; on 2026-12-06 the D455 RGB-D odometry reported only millimetres while
+  the wheels turned ~0.3 m.
+* ``rgbd``: the previous RTAB-Map RGB-D odometry, kept for comparison.
+
+Nothing here commands the base.
 
 Usage::
 
     source /opt/ros/jazzy/setup.bash
     ros2 launch scripts/nav/launch/odom.launch.py
 
-    # Stage 1 later: use the measured pitch and the real base frame
-    ros2 launch scripts/nav/launch/odom.launch.py camera_pitch_deg:=-15.0
+    # compare against the visual odometry
+    ros2 launch scripts/nav/launch/odom.launch.py odom_source:=rgbd
 
-Required hardware: D455 free (stop camera_web / the demo stack first).
+Required hardware: D455 free (stop camera_web / the demo stack first) and
+robot_api connected (it owns the servo buses and serves /base/odom).
 """
+from pathlib import Path
+
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess,
+                            IncludeLaunchDescription)
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (EnvironmentVariable, LaunchConfiguration,
                                   PathJoinSubstitution, PythonExpression)
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+# scripts/nav/launch/odom.launch.py -> scripts/nav/wheel_odom.py
+_WHEEL_ODOM = str(Path(__file__).resolve().parent.parent / "wheel_odom.py")
 
 # static_transform_publisher takes --roll/--pitch/--yaw in *radians*, but the
 # launch arguments are named in degrees because that is what a person measures.
@@ -40,6 +55,10 @@ def _radians(arg_name):
 def generate_launch_description():
     base_frame = LaunchConfiguration("base_frame")
     database = LaunchConfiguration("database_path")
+    is_wheel = PythonExpression(
+        ["'", LaunchConfiguration("odom_source"), "' == 'wheel'"])
+    is_rgbd = PythonExpression(
+        ["'", LaunchConfiguration("odom_source"), "' == 'rgbd'"])
 
     realsense = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -127,6 +146,7 @@ def generate_launch_description():
         name="rgbd_odometry",
         output="screen",
         emulate_tty=True,
+        condition=IfCondition(is_rgbd),
         parameters=[{
             "frame_id": base_frame,
             "odom_frame_id": "odom",
@@ -149,6 +169,14 @@ def generate_launch_description():
         ],
     )
 
+    # Encoder odometry.  Read-only observer: it polls robot_api over loopback
+    # and never opens a bus or commands motion.
+    wheel_odom = ExecuteProcess(
+        cmd=["python3", _WHEEL_ODOM, "--rate", "20"],
+        output="screen",
+        condition=IfCondition(is_wheel),
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument(
             "base_frame", default_value="base_link",
@@ -169,6 +197,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "camera_roll_deg", default_value="0.0"),
         DeclareLaunchArgument(
+            "odom_source", default_value="wheel",
+            description="'wheel' (robot_api encoder odometry) or 'rgbd' "
+                        "(RTAB-Map D455 visual odometry, for comparison)"),
+        DeclareLaunchArgument(
             "database_path",
             default_value=PathJoinSubstitution(
                 [EnvironmentVariable("HOME"), ".ros", "xlerobot_nav.db"]),
@@ -182,5 +214,6 @@ def generate_launch_description():
         realsense,
         static_tf,
         rgbd_odometry,
+        wheel_odom,
         rtabmap,
     ])
