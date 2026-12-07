@@ -2695,6 +2695,84 @@ def test_nav_reentry_idempotent():
     return all(good)
 
 
+def test_sigterm_stops_base():
+    """SIGTERM must stop the base before the process dies.
+
+    The wheels are STS3215s in velocity mode: after the process is gone the
+    last nonzero Goal_Velocity stays in the servos and the base keeps
+    driving (2026-12-07 17:31, laptop power dropped mid-drive and the robot
+    went straight).  demo_manager / systemd stop the service with SIGTERM,
+    which by default kills the process without the SIGINT-only finally
+    cleanup.  Load robot_api with the driver stubbed, install the handler
+    the same way main() does, then SIGTERM the test process itself and
+    prove the base was zeroed, the lease was dropped, and the process is
+    going away.
+    """
+    import importlib.util
+    import signal
+    import sys
+    import time
+    import types
+
+    driver = types.ModuleType("lerobot_robot_xlerobot_2wheels")
+
+    class _FakeConfig:  # pragma: no cover - trivial stand-in
+        def __init__(self, **kw):
+            for k, v in kw.items():
+                setattr(self, k, v)
+
+    class _FakeRobot:  # pragma: no cover - trivial stand-in
+        pass
+
+    driver.XLerobot2Wheels = _FakeRobot
+    driver.XLerobot2WheelsConfig = _FakeConfig
+    sys.modules["lerobot_robot_xlerobot_2wheels"] = driver
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "robot_api_sigterm_test", ROOT / "scripts" / "robot_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+    finally:
+        sys.modules.pop("lerobot_robot_xlerobot_2wheels", None)
+
+    class FakeRobot:
+        def __init__(self):
+            self.stops = 0
+
+        def stop_base(self):
+            self.stops += 1
+
+    good = []
+    robot = FakeRobot()
+    api.ROBOT = robot
+    api.NAV["on"] = True
+    api.VEL.update(x=0.1, theta=4.0, lease=time.time() + 5.0, owner="nav")
+    prev = signal.getsignal(signal.SIGTERM)
+    try:
+        api._install_sigterm_shutdown()
+        exited, code = False, None
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except SystemExit as e:
+            exited, code = True, e.code
+        good.append(check("sigterm kills the process", exited, True))
+        good.append(check("sigterm exits with 143", code, 143))
+        good.append(check("sigterm zeroed the base", robot.stops >= 1, True))
+        good.append(check("sigterm cleared the velocity lease",
+                          (api.VEL["x"], api.VEL["theta"], api.VEL["lease"],
+                           api.VEL["owner"]), (0.0, 0.0, 0.0, None)))
+        good.append(check("sigterm dropped every motion mode",
+                          (api.FOLLOW["on"], api.NAV["on"],
+                           api.STOP_EVENT.is_set()),
+                          (False, False, True)))
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+        api.ROBOT = None
+        api.NAV["on"] = False
+        api.STOP_EVENT.clear()
+    return all(good)
+
+
 def main():
     results = [test_stop_and_intent(), test_narration_guard(),
                test_run_dir_sharing(), test_head_track_routing(),
@@ -2720,6 +2798,7 @@ def main():
                test_nav2_params(),
                test_lock_head_settle(),
                test_nav_reentry_idempotent(),
+               test_sigterm_stops_base(),
                test_service_selection()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1

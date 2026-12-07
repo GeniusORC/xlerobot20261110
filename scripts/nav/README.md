@@ -529,9 +529,13 @@ bridge（`systemctl --user stop xlerobot-nav-bridge` 或 Ctrl-C），确认
   所以这是“回环在带位移下被触发 + 假回环被拒”，**不是**“走出去再走回来、量原点残差”
   的闭环精度测试。**3×3 m 闭环、走回原点的残差、真机 footprint 仍未做。**
 - **独立硬件 deadman/急停尚未实现**：2026-12-07 17:31 笔记本断电时机器人被确认**直行**
-  （最后一条 x 速度残留在舵机里，控制进程与 0.6 s 软件租约随笔记本一起消失）。现在的
-  `stop_now.sh` / `estop_key.sh` 都是**软急停**（依赖笔记本 + 人在场），本机的物理急停
-  只是底盘电源开关 / 电池接头。实现独立 deadman 前，任何自主运动必须有人守在车旁、
-  急停在手。
+  （最后一条 x 速度残留在轮舵机里——STS3215 速度模式下 `Goal_Velocity` 会持久化到
+  舵机，控制进程与 0.6 s 软件租约随笔记本一起消失，就没人再写 0）。**软件侧已补强**：
+  `robot_api` 现在捕获 SIGTERM/SIGINT，先写零速再退出（2026-12-07，离线回归 5 项），
+  所以 `systemctl stop` / `stop_demo.sh` / `kill <pid>` 在运动中也是安全停机。但
+  `stop_now.sh` / `estop_key.sh` 仍是**软急停**（依赖笔记本 + 人在场），`kill -9` /
+  进程崩溃 / 笔记本断电仍会漏掉，本机物理急停只是底盘电源开关 / 电池接头。
+  设计见 `docs/plan_deadman_estop.md`（Pico + NO 继电器只断轮子 12 V）。实现独立
+  deadman 前，任何自主运动必须有人守在车旁、急停在手。
 - `nav2_params.yaml` 的 `allow_unknown:true` 仍是临时值，footprint 仍是 `±0.45 × ±0.35 m`
   保守占位；Nav2 尚未在本张干净地图上启动过。

@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import queue
+import signal
 import threading
 import time
 import traceback
@@ -1618,8 +1619,36 @@ def poses_replay(name):
     return jsonify({"ok": True, "name": name})
 
 
+def _install_sigterm_shutdown():
+    """Make SIGTERM stop the base before the process dies.
+
+    The wheels are STS3215 servos in velocity mode: once this process is
+    gone, the last nonzero Goal_Velocity stays in the servos and the base
+    keeps driving (confirmed 2026-12-07 17:31, laptop power died mid-drive
+    and the robot went straight).  SIGINT already unwinds through main()'s
+    finally, but demo_manager / systemd stop the service with SIGTERM,
+    which by default kills the process without it.  Drop the lease and
+    every motion mode so nothing in-process can re-drive, then zero the
+    base directly; the finally in main() re-stops and disconnects.
+    """
+    def _on_term(signum, _frame):
+        VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
+        STOP_EVENT.set()
+        ARM_STOP.set()
+        FOLLOW["on"] = False
+        NAV["on"] = False
+        if ROBOT is not None:
+            try:
+                ROBOT.stop_base()
+            except Exception:
+                pass
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, _on_term)
+
+
 def main():
     global ROBOT, SHUTDOWN
+    _install_sigterm_shutdown()
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--host", default="127.0.0.1")
