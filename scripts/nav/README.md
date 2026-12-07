@@ -531,8 +531,10 @@ bridge（`systemctl --user stop xlerobot-nav-bridge` 或 Ctrl-C），确认
 - **独立硬件 deadman/急停尚未实现**：2026-12-07 17:31 笔记本断电时机器人被确认**直行**
   （最后一条 x 速度残留在轮舵机里——STS3215 速度模式下 `Goal_Velocity` 会持久化到
   舵机，控制进程与 0.6 s 软件租约随笔记本一起消失，就没人再写 0）。**软件侧已补强**：
-  `robot_api` 现在捕获 SIGTERM/SIGINT，先写零速再退出（2026-12-07，离线回归 5 项），
-  所以 `systemctl stop` / `stop_demo.sh` / `kill <pid>` 在运动中也是安全停机。但
+  `robot_api` 现在捕获 SIGTERM/SIGINT，先写零速再退出（2026-12-07，离线回归 5 项；
+  **同日抬轮现场验证**：0.05 m/s 行进中 `stop_demo.sh`，SIGTERM→`shutdown` 事件
+  242 ms，停后两轮编码器 9/10≈0——`systemctl stop` / `stop_demo.sh` / `kill <pid>`
+  在运动中是安全停机）。但
   `stop_now.sh` / `estop_key.sh` 仍是**软急停**（依赖笔记本 + 人在场），`kill -9` /
   进程崩溃 / 笔记本断电仍会漏掉，本机物理急停只是底盘电源开关 / 电池接头。
   设计见 `docs/plan_deadman_estop.md`（Pico + NO 继电器只断轮子 12 V）。实现独立
