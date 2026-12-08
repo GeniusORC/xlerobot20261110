@@ -2647,6 +2647,76 @@ def test_lock_head_settle():
     return all(good)
 
 
+def test_bus_retry():
+    """Bus ops must absorb the transient STS "Port is in use" error.
+
+    On 2026-12-08 /nav entry returned 500 on that exact SDK message because
+    ``stop_base`` ran outside BUS_LOCK against a 20 Hz /base/odom reader.
+    The fix puts every wheel stop under the lock and retries the transient;
+    this locks the policy without opening a bus.
+    """
+    import importlib.util
+    import sys
+    import types
+
+    driver = types.ModuleType("lerobot_robot_xlerobot_2wheels")
+
+    class _FakeConfig:  # pragma: no cover - trivial stand-in
+        def __init__(self, **kw):
+            for k, v in kw.items():
+                setattr(self, k, v)
+
+    class _FakeRobot:  # pragma: no cover - trivial stand-in
+        pass
+
+    driver.XLerobot2Wheels = _FakeRobot
+    driver.XLerobot2WheelsConfig = _FakeConfig
+    sys.modules["lerobot_robot_xlerobot_2wheels"] = driver
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "robot_api_bus_test", ROOT / "scripts" / "robot_api.py")
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+    finally:
+        sys.modules.pop("lerobot_robot_xlerobot_2wheels", None)
+
+    api.BUS_RETRY_S = 0.0
+    good = []
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError(
+                "Failed to sync write 'Goal_Velocity' with ids_values={9: 0, "
+                "10: 0} after 1 tries. [TxRxResult] Port is in use!")
+        return "done"
+
+    good.append(check("bus retry recovers", api._rmw(flaky), "done"))
+    good.append(check("bus retry attempts", calls["n"], 3))
+
+    calls["n"] = 0
+
+    def broken():
+        calls["n"] += 1
+        raise RuntimeError("Goal_Position out of range")
+
+    raised = False
+    try:
+        api._rmw(broken)
+    except RuntimeError:
+        raised = True
+    good.append(check("non-transient not retried",
+                      (raised, calls["n"]), (True, 1)))
+
+    src = (ROOT / "scripts" / "robot_api.py").read_text()
+    good.append(check("every wheel stop is under the lock",
+                      "ROBOT.stop_base()" not in src, True))
+    good.append(check("stop_base helper present",
+                      "def _stop_base()" in src, True))
+    return all(good)
+
+
 def test_service_selection():
     """Selective startup used by `start_demo.sh --nav` (robot_api only)."""
     import demo_manager
@@ -2877,6 +2947,7 @@ def main():
                test_wheel_odom(),
                test_nav2_params(),
                test_lock_head_settle(),
+               test_bus_retry(),
                test_nav_reentry_idempotent(),
                test_sigterm_stops_base(),
                test_service_selection()]

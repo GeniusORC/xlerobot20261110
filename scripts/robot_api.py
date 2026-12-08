@@ -205,10 +205,48 @@ def connect_robot(cfg):
     return None
 
 
+# The STS SDK reports "Port is in use" when an earlier transaction on the
+# same port was interrupted; on this build one 20 Hz /base/odom reader is
+# enough to expose it (2026-12-08: /nav entry returned 500 on that message
+# because its bare stop_base() raced the reader).  Every bus op now runs under
+# BUS_LOCK, and these two retries absorb a port left contended by a timeout.
+BUS_RETRY_S = 0.15
+BUS_RETRIES = 2
+
+
 def _rmw(fn, *a, **kw):
-    """Run a serial-bus operation under the shared bus lock."""
-    with BUS_LOCK:
-        return fn(*a, **kw)
+    """Run a serial-bus operation under the shared bus lock.
+
+    Retries only the transient ``Port is in use`` SDK error, and never while
+    holding the lock (another thread may need it to finish the stuck
+    transaction).  Any other exception propagates on the first attempt.
+    """
+    last = None
+    for attempt in range(BUS_RETRIES + 1):
+        with BUS_LOCK:
+            try:
+                return fn(*a, **kw)
+            except Exception as exc:  # noqa: BLE001 - classify below
+                if "Port is in use" not in str(exc):
+                    raise
+                last = exc
+        if attempt < BUS_RETRIES:
+            emit("robot_api", "bus.retry", level="WARN",
+                 attempt=attempt + 1, error=f"{type(last).__name__}: {last}")
+            time.sleep(BUS_RETRY_S)
+    raise last
+
+
+def _stop_base():
+    """Stop both wheels under the shared bus lock.
+
+    ``ROBOT.stop_base`` writes ``Goal_Velocity`` to the wheel ids directly; a
+    bare call can collide with a concurrent ``/base/odom`` sync_read and leave
+    the port flagged "in use", which then fails the next navigation write.
+    """
+    if ROBOT is None:
+        return
+    _rmw(ROBOT.stop_base)
 
 
 def _read_head():
@@ -351,7 +389,7 @@ def _stop():
     NAV["on"] = False
     VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     try:
-        ROBOT.stop_base()
+        _stop_base()
     except Exception:
         pass
     emit("robot_api", "motion.stop", reason="command")
@@ -376,7 +414,7 @@ def _reset_motion():
     set_state(follow=False, nav=False, x_vel=0.0, theta_vel=0.0,
               busy=True, message="正在重置")
     try:
-        ROBOT.stop_base()
+        _stop_base()
     except Exception as e:
         print(f"reset: stop_base failed: {e}", flush=True)
     try:
@@ -414,7 +452,7 @@ def _move(x: float, theta: float, duration: float, message: str):
                and not NAV["on"]):
             _rmw(ROBOT.send_action, {"x.vel": x, "theta.vel": theta})
             time.sleep(0.05)
-        ROBOT.stop_base()
+        _stop_base()
         if NAV["on"]:
             set_state(busy=False, x_vel=0.0, theta_vel=0.0)
             return
@@ -440,7 +478,7 @@ def _apply_velocity():
         if get_state().get("x_vel") or get_state().get("theta_vel"):
             set_state(x_vel=0.0, theta_vel=0.0)
         try:
-            ROBOT.stop_base()
+            _stop_base()
         except Exception:
             pass
         emit("robot_api", "velocity.end", reason=reason)
@@ -601,7 +639,7 @@ def hardware_monitor():
         emit("robot_api", "motion.stop", level="WARN", reason="hardware",
              detail="; ".join(decision["reasons"]))
         try:
-            ROBOT.stop_base()
+            _stop_base()
         except Exception:
             pass
         set_state(follow=False, nav=False, x_vel=0.0, theta_vel=0.0,
@@ -668,11 +706,11 @@ def _look_at_person():
                     cx = x + w / 2.0
                     err = (cx - img.shape[1] / 2.0) / img.shape[1]
                     if h > img.shape[0] * 0.55:
-                        ROBOT.stop_base()
+                        _stop_base()
                         set_state(busy=False, message="看到您了，离得比较近", x_vel=0.0, theta_vel=0.0)
                         return
                     if abs(err) < 0.12:
-                        ROBOT.stop_base()
+                        _stop_base()
                         set_state(busy=False, message="已经面向您了", x_vel=0.0, theta_vel=0.0)
                         return
                     theta = max(-12.0, min(12.0, -err * 60.0))
@@ -680,7 +718,7 @@ def _look_at_person():
                         break
                     _rmw(ROBOT.send_action, {"x.vel": 0.0, "theta.vel": theta})
             time.sleep(0.12)
-        ROBOT.stop_base()
+        _stop_base()
         if NAV["on"]:
             # /nav owns the head and the status message now.
             set_state(busy=False, x_vel=0.0, theta_vel=0.0)
@@ -688,7 +726,7 @@ def _look_at_person():
         set_state(busy=False, message="已经面向您了" if found else "没有看到您的脸",
                   x_vel=0.0, theta_vel=0.0)
     except Exception as e:
-        ROBOT.stop_base()
+        _stop_base()
         set_state(busy=False, message=f"看人失败: {e}")
 
 
@@ -708,7 +746,7 @@ def worker():
             # Idle: make sure the base is stopped.
             if time.time() - last > 0.5:
                 try:
-                    ROBOT.stop_base()
+                    _stop_base()
                 except Exception:
                     pass
                 last = time.time()
@@ -1029,7 +1067,7 @@ def follow():
         VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         if ROBOT is not None:
             try:
-                ROBOT.stop_base()
+                _stop_base()
             except Exception:
                 pass
     if on != previous:
@@ -1092,7 +1130,7 @@ def nav():
         VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
         if ROBOT is not None:
             try:
-                ROBOT.stop_base()
+                _stop_base()
             except Exception:
                 pass
         NAV["on"] = True
@@ -1127,7 +1165,7 @@ def nav():
             except Exception as exc:  # noqa: BLE001 - refuse nav, never half-apply
                 NAV["on"] = False
                 try:
-                    ROBOT.stop_base()
+                    _stop_base()
                 except Exception:
                     pass
                 return jsonify({"error": f"head lock failed: "
@@ -1136,7 +1174,7 @@ def nav():
         if head["stopped"] or not NAV["on"]:
             NAV["on"] = False
             try:
-                ROBOT.stop_base()
+                _stop_base()
             except Exception:
                 pass
             return jsonify({"error": "stopped during head lock",
@@ -1154,7 +1192,7 @@ def nav():
         VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     if ROBOT is not None:
         try:
-            ROBOT.stop_base()
+            _stop_base()
         except Exception:
             pass
     emit("robot_api", "nav.off")
@@ -1210,7 +1248,7 @@ def estop():
     VEL.update(x=0.0, theta=0.0, lease=0.0, owner=None)
     if ROBOT is not None:
         try:
-            ROBOT.stop_base()
+            _stop_base()
         except Exception:
             pass
     while True:
@@ -1666,7 +1704,7 @@ def _install_sigterm_shutdown():
         NAV["on"] = False
         if ROBOT is not None:
             try:
-                ROBOT.stop_base()
+                _stop_base()
             except Exception:
                 pass
         raise SystemExit(128 + signum)
@@ -1716,7 +1754,7 @@ def main():
         emit("robot_api", "connected")
         set_state(connected=True, message="已连接")
         try:
-            ROBOT.stop_base()
+            _stop_base()
         except Exception:
             pass
         threading.Thread(target=worker, daemon=True).start()
@@ -1734,7 +1772,7 @@ def main():
         ARM_STOP.set()
         if ROBOT is not None:
             try:
-                ROBOT.stop_base()
+                _stop_base()
             except Exception:
                 pass
             try:
