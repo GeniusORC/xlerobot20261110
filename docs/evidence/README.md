@@ -16,7 +16,8 @@
   10° 密扫表、环线原始日志、两份 IMU CSV、`robot_api` 66/63/80 °C 过温误报时间线、
   搬运段 IMU、护栏 0.49 m latch、DB 报告。中止主因是 `robot_api` 的**单点过温误报**
   （80→41 °C 仅 2 s，物理不可能），不是护栏、不是墙；随后用户搬车去充电，本圈地图作废。
-  详情与两个待修问题（温度去抖、`wheel_odom` 回绕丢增量）见该目录 `README.md`。
+  详情见该目录 `README.md`。两个现场问题（单点过温误报、`wheel_odom` 回绕丢增量）
+  已于当晚修复并加入离线回归（`motor_limits.ThermalDebounce`、`wheel_odom_math.unwrap_delta`）。
 - `20261208_scan360_open_corner.log` — 开阔角 360° 扫描：0–240° 有效
   （0° clear >6.0 m … 180° 1.11 m），210–240° 读到 0.68/0.73 m 近障，
   240° 后护栏 0.576 m 拉闸中止（零速、nav off）。

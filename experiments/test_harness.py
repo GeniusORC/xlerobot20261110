@@ -1951,6 +1951,56 @@ def test_motor_limits():
     good.append(check("guard reports worst temp",
                       ml.guard([12.2], [40, 66])["thermal_state"], "stop"))
 
+    # 2026-12-08: one corrupted 80 °C poll (41 °C two seconds later) must not
+    # stop a mapping lap; a sustained reading must still stop.
+    db = ml.ThermalDebounce(2)
+    r = db.update({"base_left_wheel": 80})
+    good.append(check("thermal spike pends", (r["pending"], r["confirmed"]),
+                      (True, False)))
+    r = db.update({"base_left_wheel": 41})
+    good.append(check("thermal spike clears", (r["count"], r["confirmed"]),
+                      (0, False)))
+    r = db.update({"base_left_wheel": 66, "base_right_wheel": 41})
+    good.append(check("thermal hot 1/2", (r["count"], r["confirmed"]),
+                      (1, False)))
+    r = db.update({"base_left_wheel": 67, "base_right_wheel": 41})
+    good.append(check("thermal hot confirms 2/2",
+                      (r["count"], r["confirmed"], r["name"]),
+                      (2, True, "base_left_wheel")))
+    good.append(check("thermal dead bus freezes",
+                      db.update({})["confirmed"], True))
+    good.append(check("thermal cool resets",
+                      ml.ThermalDebounce(2).update({"x": 40})["count"], 0))
+
+    d = ml.guard([12.2], [80])
+    pend = ml.ThermalDebounce(2).update({"base_right_wheel": 80})
+    ml.apply_thermal_debounce(d, pend)
+    good.append(check("thermal pending -> slow", d["action"], "slow"))
+    good.append(check("thermal pending keeps ok voltage",
+                      d["voltage_state"], "ok"))
+    good.append(check("thermal pending names servo",
+                      any("base_right_wheel" in r for r in d["reasons"]),
+                      True))
+    d = ml.guard([8.0], [80])
+    ml.apply_thermal_debounce(d, pend)
+    good.append(check("critical voltage beats pending thermal",
+                      d["action"], "stop"))
+    d = ml.guard([12.2], [80])
+    conf = ml.ThermalDebounce(2)
+    conf.update({"base_right_wheel": 80})
+    conf.update({"base_right_wheel": 81})
+    ml.apply_thermal_debounce(d, conf.status())
+    good.append(check("thermal confirmed stops", d["action"], "stop"))
+    good.append(check("thermal confirmed names servo",
+                      any("base_right_wheel" in r for r in d["reasons"]),
+                      True))
+    api_src = (ROOT / "scripts" / "robot_api.py").read_text()
+    good.append(check("robot_api wires thermal debounce",
+                      "apply_thermal_debounce" in api_src, True))
+    cfg_src = (ROOT / "config.yaml").read_text()
+    good.append(check("config thermal debounce key",
+                      "thermal_debounce_samples:" in cfg_src, True))
+
     # Wheel cap: the worst legal command (0.30 m/s + 25 deg/s) is over 3000 raw.
     left, right = ml.wheel_raw_speeds(0.30, 25.0, 0.0635, 0.414)
     good.append(check("raw speeds over cap", max(left, right) > 3000, True))
@@ -2257,6 +2307,32 @@ def test_wheel_odom():
     good.append(check("odom 1 m x", round(x, 2), 1.0))
     good.append(check("odom 1 m y", round(y, 3), 0.0))
 
+    # 2026-12-08 regression: legitimate 0/4096 wraps must survive.  The old
+    # node tested |raw| > 2048 and re-seeded on every wrap (18 per lap, each
+    # losing 1.3-2.4 mm); see docs/evidence/lap25x065_abort_20261208/.
+    good.append(check("odom allowance 20 Hz",
+                      wm.delta_allowance(0.05, 3200), 160))
+    good.append(check("odom allowance floor",
+                      wm.delta_allowance(0.001, 3200), 64))
+    good.append(check("odom allowance capped",
+                      wm.delta_allowance(5.0, 3200), 2048))
+    good.append(check("odom unwrap normal", wm.unwrap_delta(150, 160), 150))
+    good.append(check("odom unwrap + wrap", wm.unwrap_delta(5 - 4080, 160), 21))
+    good.append(check("odom unwrap - wrap", wm.unwrap_delta(4095 - 24, 160), -25))
+    good.append(check("odom unwrap api restart",
+                      wm.unwrap_delta(0 - 2219, 160), None))
+    good.append(check("odom unwrap glitch", wm.unwrap_delta(3000, 160), None))
+
+    # A 2.5 m leg (6.25 turns) sampled at 20 Hz must integrate the full count
+    # total across four wraps instead of dropping each one.
+    counts, per_tick = 25600, 32
+    pos = prev = total_counts = 0
+    for _ in range(counts // per_tick):
+        pos = (pos + per_tick) % 4096
+        total_counts += wm.unwrap_delta(pos - prev, 160)
+        prev = pos
+    good.append(check("odom 6.25 turns survive wraps", total_counts, counts))
+
     api_src = (ROOT / "scripts" / "robot_api.py").read_text()
     good.append(check("odom api route", '@app.get("/base/odom")' in api_src, True))
     launch_src = (ROOT / "scripts" / "nav" / "launch" /
@@ -2269,6 +2345,10 @@ def test_wheel_odom():
     # aborts with "Linear information ... = inf" if any diagonal variance is
     # zero, so every pose/twist diagonal must be assigned a positive value.
     node_src = (ROOT / "scripts" / "nav" / "wheel_odom.py").read_text()
+    good.append(check("odom node uses unwrap_delta",
+                      "unwrap_delta(" in node_src, True))
+    good.append(check("odom node drops flat 2048 test",
+                      "MAX_DELTA_COUNTS" not in node_src, True))
     diag = (0, 7, 14, 21, 28, 35)
     good.append(check(
         "odom pose covariance 6/6",

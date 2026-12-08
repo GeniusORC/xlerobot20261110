@@ -39,6 +39,10 @@ motors:
   # Software cap on wheel command speed in raw units (4096 steps/rev).
   # 3000 ~= 264 deg/s ~= 0.29 m/s on the 0.0635 m wheels.
   wheel_max_raw_speed: 3000
+  # Consecutive 2 s temperature polls at/above 65 °C before a stop.  A single
+  # corrupted Present_Temperature read must not abort a mapping lap (2026-12-08:
+  # 80 °C -> 41 °C within one poll); electrical faults still stop immediately.
+  thermal_debounce_samples: 2
 
 services:
   robot_api:   "http://127.0.0.1:8090"

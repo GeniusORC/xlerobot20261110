@@ -38,12 +38,16 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from tf2_ros import TransformBroadcaster
 
-from wheel_odom_math import integrate_pose
+from wheel_odom_math import delta_allowance, integrate_pose, unwrap_delta
 
-# A jump larger than half a wheel turn between two samples cannot be real at
-# the base's 0.29 m/s cap (20 Hz x 0.29 m/s is ~46 counts); treat it as a bus
-# glitch and re-seed instead of teleporting the map.
-MAX_DELTA_COUNTS = 2048
+# A sample can hide at most this many raw counts per second: robot_api caps a
+# wheel at 3000 raw/s (config.yaml wheel_max_raw_speed) and 3200 leaves margin.
+# Anything beyond the time-aware allowance that is not a 0/4096 wrap means the
+# bus restarted or a register read was corrupt, so the node re-seeds instead of
+# teleporting the map (2026-12-08: 18 legitimate wraps were thrown away by the
+# old flat `|delta| > 2048` test).
+MAX_COUNTS_PER_S = 3200
+MIN_STEP_ALLOWANCE = 64
 
 
 class WheelOdom(Node):
@@ -62,6 +66,7 @@ class WheelOdom(Node):
         self.theta = 0.0
         self.last_left = None
         self.last_right = None
+        self.last_time = time.monotonic()
         self.last_error_log = 0.0
         self.pub = self.create_publisher(Odometry, args.odom_topic, 10)
         self.tf = TransformBroadcaster(self)
@@ -105,19 +110,25 @@ class WheelOdom(Node):
 
         if self.last_left is None:
             self.last_left, self.last_right = left, right
+            self.last_time = time.monotonic()
             self.publish()
             return
 
-        d_left = left - self.last_left
-        d_right = right - self.last_right
-        if abs(d_left) > MAX_DELTA_COUNTS or abs(d_right) > MAX_DELTA_COUNTS:
+        now = time.monotonic()
+        dt = max(0.0, now - self.last_time)
+        raw_left = left - self.last_left
+        raw_right = right - self.last_right
+        allow = delta_allowance(dt, MAX_COUNTS_PER_S, steps, MIN_STEP_ALLOWANCE)
+        d_left = unwrap_delta(raw_left, allow, steps)
+        d_right = unwrap_delta(raw_right, allow, steps)
+        self.last_left, self.last_right, self.last_time = left, right, now
+        if d_left is None or d_right is None:
             self.log_throttled(
-                f"encoder jump left={d_left} right={d_right}; re-seeding")
-            self.last_left, self.last_right = left, right
+                f"encoder jump left={raw_left} right={raw_right} "
+                f"dt={dt:.2f}s allow={allow}; re-seeding")
             self.publish()
             return
 
-        self.last_left, self.last_right = left, right
         self.x, self.y, self.theta, ds, dtheta = integrate_pose(
             self.x, self.y, self.theta, d_left, d_right, radius, wheelbase,
             steps)

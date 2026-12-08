@@ -135,6 +135,9 @@ HARDWARE = {
     "max_temp_c": None,
     "voltage_state": "unknown",
     "thermal_state": "unknown",
+    "hot_motor": None,
+    "hot_motor_temp_c": None,
+    "thermal_confirm": None,
     "samples": {"voltage": 0, "temperature": 0},
     "limits": None,
     "errors": [],
@@ -471,7 +474,11 @@ def _clamped_velocity(x, theta):
 
 
 def _read_power(bus):
-    """Read Present_Voltage (0.1 V units) and Present_Temperature (°C)."""
+    """Read Present_Voltage (0.1 V units) and Present_Temperature (°C).
+
+    Returns ``(volts, temps, temps_by_name)``.  The per-servo mapping is what
+    lets a thermal stop name the offending motor instead of "some servo".
+    """
     names = list(bus.motors)
     try:
         volts = _rmw(bus.sync_read, "Present_Voltage", names, normalize=False)
@@ -493,7 +500,12 @@ def _read_power(bus):
                 pass
     v = [float(x) * 0.1 for x in volts.values() if x is not None]
     t = [float(x) for x in temps.values() if x is not None]
-    return v, t
+    named = {name: float(value) for name, value in temps.items()
+             if value is not None}
+    return v, t, named
+
+
+THERMAL_DEBOUNCE_SAMPLES = 2
 
 
 def hardware_monitor():
@@ -513,17 +525,21 @@ def hardware_monitor():
     interval = float((CFG.get("logs") or {}).get("hardware_history_s",
                                                  HISTORY_INTERVAL_S))
     max_bytes = CFG["logs"]["max_bytes"]
+    need = int((CFG.get("robot") or {}).get("thermal_debounce_samples",
+                                            THERMAL_DEBOUNCE_SAMPLES))
+    debounce = motor_limits.ThermalDebounce(need)
     last_hist = 0.0
     while not SHUTDOWN:
         time.sleep(2.0)
         if ROBOT is None or not get_state().get("connected"):
             continue
-        volts, temps, errors = [], [], []
+        volts, temps, errors, temps_by_name = [], [], [], {}
         for bus in (ROBOT.bus1, ROBOT.bus2):
             try:
-                v, t = _read_power(bus)
+                v, t, named = _read_power(bus)
                 volts += v
                 temps += t
+                temps_by_name.update(named)
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
         decision = motor_limits.guard(volts, temps)
@@ -531,9 +547,16 @@ def hardware_monitor():
             # No reading is not "healthy": a dead bus must not look green.
             decision.update(action="unknown", ok=False,
                             reasons=["无法读取电压/温度"] + errors[:2])
-        else:
-            decision["ok"] = decision["action"] != "stop"
+        # A single corrupted Present_Temperature read must not stop motion
+        # (2026-12-08: 80 °C -> 41 °C within one 2 s poll).  One sample over
+        # TEMP_STOP_C is reported as `slow`; the stop needs `need` in a row.
+        thermal = debounce.update(temps_by_name)
+        decision = motor_limits.apply_thermal_debounce(decision, thermal)
+        decision["ok"] = decision["action"] != "stop"
         decision["errors"] = errors
+        decision["hot_motor"] = thermal.get("name")
+        decision["hot_motor_temp_c"] = thermal.get("temp")
+        decision["thermal_confirm"] = f"{thermal['count']}/{thermal['need']}"
         now = time.time()
         decision["updated"] = now
         with HARDWARE_LOCK:
@@ -542,10 +565,12 @@ def hardware_monitor():
         if decision["action"] != previous:
             emit("robot_api", "hardware.state",
                  level=("WARN" if decision["action"] in ("stop", "unknown")
-                        else "INFO"),
+                        or thermal.get("pending") else "INFO"),
                  **{"from": previous, "to": decision["action"]},
                  min_v=decision.get("min_voltage_v"),
                  max_temp=decision.get("max_temp_c"),
+                 hot_motor=decision.get("hot_motor"),
+                 thermal_confirm=decision.get("thermal_confirm"),
                  reason="; ".join(decision["reasons"]) or "-")
         if should_record_history(previous, decision["action"], now, last_hist,
                                  interval):
@@ -557,6 +582,8 @@ def hardware_monitor():
                 "max_temp": decision.get("max_temp_c"),
                 "v_state": decision.get("voltage_state"),
                 "t_state": decision.get("thermal_state"),
+                "hot_motor": decision.get("hot_motor"),
+                "thermal_confirm": decision.get("thermal_confirm"),
                 "n_voltage": decision["samples"]["voltage"],
                 "n_temperature": decision["samples"]["temperature"],
                 "errors": len(errors),

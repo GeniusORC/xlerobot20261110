@@ -70,7 +70,7 @@ D455 装在 360° 头部上。现在 `odom → base_link` 来自轮式编码器�
 | 文件 | 作用 |
 |---|---|
 | `scripts/nav/launch/odom.launch.py` | D455 + 静态 TF + RTAB-Map；`odom_source` 选 `wheel`（默认）或 `rgbd` |
-| `scripts/nav/wheel_odom.py` | 只读轮式里程计：`robot_api /base/odom` → `/odom` + `odom→base_link`；`--wheelbase` 可覆盖有效轮距（本场地 0.543） |
+| `scripts/nav/wheel_odom.py` | 只读轮式里程计：`robot_api /base/odom` → `/odom` + `odom→base_link`；`--wheelbase` 可覆盖有效轮距（本场地 0.543）；增量按 tick 间隔做 dt 感知解绕（`wheel_odom_math.unwrap_delta`，2026-12-08 修正常 0/4096 回绕被丢） |
 | `scripts/nav/front_guard.py` | 前方净空护栏：D455 点云走廊 `min_z` < `--stop-m` 即 `POST /nav off`（latching），让任何速度客户端收到 409；状态写 `/tmp/xlerobot_front_guard.json` |
 | `scripts/nav/lap_map.py` | 守护式建图往返：走 `/nav/velocity`，每段直行前查护栏净空（需 `dist+clearance`），转向按整段扫角超时、无进展即中止；异常结束必发零速并 `nav off` |
 | `scripts/nav/stop_now.sh` | 任意终端软急停：零速 + 关 nav/follow；`--estop` 上锁到 `/reset`。**不是硬件急停**（见 §9.4） |
@@ -629,16 +629,24 @@ HTTP 409: navigation is off
   （轮子没滚）→ 纯搬运；16:46:45 护栏 0.49 m 见人 latch（正确）。该库按规程作废：
   归档 `~/.ros/xlerobot_nav_abort_lap25x065_20261208.db`（55.7 MB），活路径已清空。
 
-两个待修问题：
+两个问题当晚已修（离线回归新增 25 项，`./scripts/check.sh` 594 项全绿；未动车）：
 
-1. **温度保护去抖**（安全优先，改前先讨论）：温度连续 2 个 2 s 采样 ≥ 阈值才停车；
-   电压仍即时；`hardware.state` 事件带上 `motor=` 便于定位。80→41 °C 这类单点坏读数
-   不应毁掉整圈。
-2. **`wheel_odom.py` 丢回绕增量**：`MAX_DELTA_COUNTS=2048` 把正常的 0/4096 回绕
-   （如 `right=4071`、`left=-4083`）也当跳变 `re-seeding`，每次丢 13–25 counts（1.3–2.4 mm）。
-   本圈 18 次；`lap_map.py` 的 `Odom` 用 `(d+2048)%4096−2048` 正确解绕，所以脚本 ds
-   准、ROS `/odom` 不准。中止点 ROS `/odom` 237.1° vs IMU 248.2°（差 11°）需用
-   rosbag 复现后再定修法（也可能与停车瞬间 `/base/odom` 读时序有关）。
+1. **温度保护去抖**：`motor_limits.ThermalDebounce` + `apply_thermal_debounce`，
+   默认 `config.yaml robot.thermal_debounce_samples: 2`。连续 2 个 2 s 采样 ≥65 °C
+   才停车；第一个超温采样降级为 `slow`（警告，不切运动），真实过热最多晚 2 s 停车；
+   电压故障仍即时、且不会被温度去抖降级。`hardware.state` / `hardware.jsonl` /
+   `/health/hardware` 现在带 `hot_motor`、`hot_motor_temp_c`、`thermal_confirm`
+   （如 `base_left_wheel`、`2/2`），坏读数可定位到具体舵机。无读数时计数器冻结
+   （掉总线不等于降温）。
+2. **`wheel_odom.py` 回绕**：旧的 `MAX_DELTA_COUNTS=2048` 把正常的 0/4096 回绕
+   （如 `right=4071`、`left=-4083`）也当跳变 `re-seeding`，每次丢 13–25 counts
+   （1.3–2.4 mm），本圈 18 次。现改为 `wheel_odom_math.unwrap_delta` +
+   `delta_allowance`：按 **tick 间隔 × 物理上限 3200 counts/s** 算允许增量，
+   近整圈（|raw| 补到 4096 后 ≤ 允许量）判为正常回绕并保留，只有“既非小步、
+   也非回绕”的跳变（API 重启清计数、寄存器坏读）才重播种。20 Hz 下限 64 counts，
+   上限半圈（12 位编码器的固有歧义）。
+   中止点 ROS `/odom` 237.1° vs IMU 248.2°（差 11°）仍未定论，下一圈带 rosbag
+   复现后再判断是否还有停车瞬间的读时序问题。
 
 证据：`docs/evidence/lap25x065_abort_20261208/`（README + 密扫表 + 环线日志 +
 两份 IMU CSV + 硬件 66/63/80 °C 迁移 + DB 报告）。

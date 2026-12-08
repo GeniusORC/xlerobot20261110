@@ -50,6 +50,46 @@ def wrap_count(delta, steps: int = STEPS_PER_REV) -> int:
     return d
 
 
+def delta_allowance(dt_s, counts_per_s, steps: int = STEPS_PER_REV,
+                    min_counts: int = 64) -> int:
+    """Counts a sample gap of ``dt_s`` can plausibly hide, capped at half a turn.
+
+    ``counts_per_s`` is the wheel's physical ceiling (``robot_api`` caps a
+    wheel at 3000 raw units/s, so 3200 leaves a margin).  The floor covers a
+    20 Hz tick, where ``3000 * 0.05`` is already 150 counts.  Beyond half a
+    turn the 12-bit ``Present_Position`` is ambiguous anyway, so a longer
+    stall must not make the node accept an arbitrary jump.
+    """
+    allow = max(int(min_counts), int(float(counts_per_s) * max(0.0, float(dt_s))))
+    return min(allow, max(1, int(steps) // 2))
+
+
+def unwrap_delta(raw_delta, max_step, steps: int = STEPS_PER_REV):
+    """Resolve ``raw = current - previous`` into the true move, or ``None``.
+
+    Three cases, in order:
+
+    * ``|raw| <= max_step``: a normal sample-to-sample move, returned as is.
+    * The rest of a near-full turn: a 0/4096 wrap.  Return the short way
+      round, e.g. ``4080 -> 5`` is ``raw=-4075`` -> ``+21``.
+    * Anything else: too large for the elapsed time and not a wrap (servo
+      bus restart, or a corrupted read) -> ``None`` so the caller re-seeds.
+
+    The pre-2026-12-08 node only tested ``|raw| > 2048`` and therefore dropped
+    every legitimate wrap: 18 ``re-seeding`` lines in one lap, each losing the
+    counts in flight (``docs/evidence/lap25x065_abort_20261208/``).
+    """
+    steps = int(steps)
+    raw = int(raw_delta)
+    max_step = int(max_step)
+    if abs(raw) <= max_step:
+        return raw
+    short = raw - steps if raw > 0 else raw + steps
+    if abs(short) <= max_step:
+        return short
+    return None
+
+
 def wheel_deltas_m(d_left_raw, d_right_raw, wheel_radius_m: float,
                    steps: int = STEPS_PER_REV):
     """Convert one pair of raw encoder deltas into body ``(ds, dtheta)``.

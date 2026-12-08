@@ -149,6 +149,7 @@ IMU 显示共转 68.2° 后车停，脚本下一次速度 POST 收到 409。
      （如 `right=4071`、`left=-4083`），每次丢掉 13–25 counts（1.3–2.4 mm）；
      2.5 m 长边约 6 圈 → 单腿距离少 8–15 mm。`lap_map.py` 的 `Odom` 用
      `(d+2048)%4096−2048` 正确解绕，所以脚本 ds 是准的，ROS `/odom` 不是。
+     **2026-12-08 晚已修**：改为 `unwrap_delta` + dt 感知允许量（见 §9、`scripts/nav/README.md` §9.6）。
   2. 过温停车瞬间 `/base/odom` / 串口读的时序可能让最后 2–3 s 的轮计数没有
      进入 `/odom`；目前证据不足以定论，需 bag 对比 `encoder jump` 与
      `hardware.state` 的时间。
@@ -169,8 +170,11 @@ IMU 显示共转 68.2° 后车停，脚本下一次速度 POST 收到 409。
 - 当前实现每次 2 s 轮询，任一舵机 ≥ 阈值就立即 `_stop()` + nav off，**没有去抖，
   也不记录是哪一颗舵机**（`scripts/robot_api.py: hardware_monitor`）。
 - 这不是安全包络本身的错：宁可停车。但单点坏读数会毁掉整圈。
-- **建议修法（待讨论后改）**：温度连续 2 个采样 ≥ 阈值才停车（≈4 s），电压仍即时；
-  事件里带 `motor=name raw=...` 便于定位；同时保留 `/motor/<bus>/<id>` 复核。
+- **修法（2026-12-08 晚已实施）**：温度连续 2 个 2 s 采样 ≥65 °C 才停车（`config.yaml`
+  `robot.thermal_debounce_samples: 2`）；第一个超温采样降级为 `slow` 警告、电压故障仍即时；
+  `hardware.state` / `hardware.jsonl` / `/health/hardware` 记录 `hot_motor`（如
+  `base_left_wheel`）与 `thermal_confirm`（如 `2/2`），便于定位并保留
+  `/motor/<bus>/<id>` 复核。离线回归锁定了“单点 80 °C 不停、连续 66/67 °C 停”的行为。
 
 ### 6.2 次因：护栏在用户搬车时 latch（与中止无关）
 
@@ -236,11 +240,16 @@ python3 scripts/nav/lap_map.py 2.5 0.65 --speed 0.05 --clearance 0.35 --wheelbas
 python3 scripts/nav/db_report.py ~/.ros/xlerobot_nav.db
 ```
 
-下一次跑前建议先做两件事：
+下一次跑前建议先做两件事（**均已于 2026-12-08 晚完成**，离线回归 594 项全绿）：
 
-1. **修 `wheel_odom.py` 的回绕**（用 `(d+2048)%4096−2048`，或至少不要丢弃
-   `|d|>2048` 的正常回绕），否则 RTAB 的 odom 会随圈数变短；
-2. **给温度保护加 2 采样去抖 + 记录舵机名**，否则一圈随时可能被单点坏读数截停。
+1. **修 `wheel_odom.py` 的回绕**：`unwrap_delta` + 按 tick 间隔计算的允许量，
+   正常 0/4096 回绕不再被丢掉；只有 API 重启/坏读这类“既非小步也非回绕”的跳变
+   才重播种。
+2. **给温度保护加 2 采样去抖 + 记录舵机名**：已完成；单点坏读数降级为 `slow`，
+   真实过热最多晚一个 2 s 采样停车，事件带 `hot_motor` 与 `thermal_confirm`。
+
+下一圈仍需：重新摆位 + 新 10° 密扫（车已被搬动），并带 rosbag 复现中止点的
+11° 航向差。
 
 ## 10. 文件清单
 

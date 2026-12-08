@@ -199,6 +199,93 @@ def thermal_state(temp_c) -> str:
     return "ok"
 
 
+class ThermalDebounce:
+    """Confirm an over-temperature cut over consecutive samples.
+
+    2026-12-08: one ``Present_Temperature`` poll returned 80 °C and the next
+    returned 41 °C while the base was parked; ``guard`` cut motion on that
+    single spike and aborted a mapping lap (55.7 MB of evidence in
+    ``docs/evidence/lap25x065_abort_20261208/``).  Requiring ``need``
+    consecutive polls with at least one servo at/above ``TEMP_STOP_C`` before
+    a stop costs at most one extra 2 s poll on a real overheat and rejects a
+    single corrupted read.
+
+    ``update`` is pure state (no clock, no I/O) so the rule is covered by the
+    offline harness.  A poll with no usable temperature freezes the counter:
+    a dead bus is not evidence that the servo cooled down.
+    """
+
+    def __init__(self, need: int = 2):
+        if int(need) < 1:
+            raise ValueError("thermal debounce needs at least one sample")
+        self.need = int(need)
+        self.count = 0
+        self.temp = None
+        self.name = None
+
+    def reset(self) -> None:
+        self.count = 0
+        self.temp = None
+        self.name = None
+
+    def status(self) -> dict:
+        return {
+            "confirmed": self.count >= self.need,
+            "pending": 0 < self.count < self.need,
+            "count": min(self.count, self.need),
+            "need": self.need,
+            "name": self.name,
+            "temp": (round(self.temp, 1) if self.temp is not None else None),
+        }
+
+    def update(self, temps_by_name) -> dict:
+        usable = []
+        for name, value in (temps_by_name or {}).items():
+            if value is None:
+                continue
+            try:
+                usable.append((float(value), str(name)))
+            except (TypeError, ValueError):
+                continue
+        if not usable:
+            return self.status()
+        hot = [x for x in usable if x[0] >= TEMP_STOP_C]
+        if not hot:
+            self.reset()
+            return self.status()
+        self.count += 1
+        self.temp, self.name = max(hot)
+        return self.status()
+
+
+def apply_thermal_debounce(decision, thermal) -> dict:
+    """Fold a debounce verdict into a ``guard`` decision (in place).
+
+    An unconfirmed thermal stop becomes ``slow`` (warning, motion still
+    allowed) and names the hot servo; a confirmed one stays ``stop`` but now
+    says which servo it was.  Electrical stops are never downgraded.
+    """
+    if decision.get("thermal_state") != "stop":
+        return decision
+    if thermal.get("pending"):
+        if decision.get("voltage_state") in ("wrong_rail_5v", "critical"):
+            return decision
+        decision["action"] = "slow"
+        decision["thermal_state"] = "warn"
+        decision["reasons"] = [r for r in decision["reasons"]
+                               if not r.startswith("舵机过热")]
+        decision["reasons"].append(
+            "舵机温度偏高 %.0f °C（%s，确认中 %d/%d）"
+            % (thermal["temp"], thermal["name"],
+               thermal["count"], thermal["need"]))
+    elif thermal.get("confirmed") and thermal.get("name"):
+        decision["reasons"] = [r for r in decision["reasons"]
+                               if not r.startswith("舵机过热")]
+        decision["reasons"].append(
+            "舵机过热 %.0f °C（%s）" % (thermal["temp"], thermal["name"]))
+    return decision
+
+
 def guard(voltages, temps) -> dict:
     """Decide whether motion is safe from voltage and temperature samples.
 
