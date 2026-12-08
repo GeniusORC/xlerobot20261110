@@ -1,0 +1,14 @@
+scan360: 12 sectors x 30 deg CCW, range 6.0 m, 10 deg/s
+  0 deg    3.31 m
+ 30 deg    2.05 m  (transient low: 0.97)
+ 60 deg    1.45 m
+ 90 deg    1.50 m
+120 deg    1.58 m
+150 deg    1.72 m
+180 deg    1.73 m
+210 deg    1.40 m
+240 deg    1.14 m
+270 deg    1.24 m
+300 deg    1.25 m
+330 deg    2.55 m
+sweep done: 329.3 deg integrated

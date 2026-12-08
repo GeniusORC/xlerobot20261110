@@ -1,0 +1,12 @@
+scan360: 12 sectors x 30 deg CCW, range 6.0 m, 10 deg/s
+  0 deg   clear > 6.0 m
+ 30 deg    3.62 m
+ 60 deg    2.73 m
+ 90 deg    2.71 m
+120 deg    2.91 m
+150 deg    1.71 m
+180 deg    1.11 m
+210 deg    0.68 m
+240 deg    0.73 m
+ABORT: HTTP Error 409: CONFLICT {"error":"navigation is off","nav":false}
+

@@ -1,0 +1,28 @@
+db: /home/adminchen/.ros/xlerobot_nav_outback18_20261207.db
+admin version: 0.23.13
+tables: Admin=1, Data=80, Feature=54345, GlobalDescriptor=0, Info=2, Link=112, Node=80, Statistics=3321, Word=386
+
+global loop closures: 21 (keyframes: 80)
+  1796642247.91 s  kf   703 ->     1  pose_dist=1.121 m  closure_t=(+0.44,-0.90,+0.03) |t|=1.000 m  displaced
+  1796642249.94 s  kf   705 ->     1  pose_dist=0.997 m  closure_t=(+0.57,-0.82,+0.03) |t|=1.000 m  displaced
+  1796642252.01 s  kf   707 ->     1  pose_dist=0.866 m  closure_t=(+0.68,-0.73,+0.03) |t|=1.000 m  displaced
+  1796642254.01 s  kf   709 ->     1  pose_dist=0.734 m  closure_t=(+0.78,-0.62,+0.03) |t|=1.000 m  displaced
+  1796642256.05 s  kf   711 ->     1  pose_dist=0.595 m  closure_t=(+0.86,-0.50,+0.02) |t|=1.000 m  displaced
+  1796642258.05 s  kf   713 ->     1  pose_dist=0.455 m  closure_t=(+0.93,-0.37,+0.02) |t|=1.000 m  in-place 
+  1796642260.08 s  kf   715 ->     1  pose_dist=0.311 m  closure_t=(+0.97,-0.23,+0.01) |t|=1.000 m  in-place 
+  1796642262.18 s  kf   717 ->     1  pose_dist=0.161 m  closure_t=(+1.00,-0.08,+0.00) |t|=1.000 m  in-place 
+  1796642264.29 s  kf   719 ->     1  pose_dist=0.033 m  closure_t=(+1.00,+0.05,-0.00) |t|=1.000 m  in-place 
+  1796642469.45 s  kf   918 ->     1  pose_dist=0.021 m  closure_t=(+1.00,+0.08,-0.00) |t|=1.000 m  in-place 
+  1796642472.52 s  kf   921 ->     1  pose_dist=0.021 m  closure_t=(+1.00,+0.06,-0.01) |t|=1.000 m  in-place 
+  1796642479.59 s  kf   928 ->   638  pose_dist=0.460 m  closure_t=(+0.95,-0.32,-0.00) |t|=1.000 m  in-place 
+  1796642482.66 s  kf   931 ->   638  pose_dist=0.458 m  closure_t=(+0.94,-0.35,+0.01) |t|=1.000 m  in-place 
+  1796642488.79 s  kf   937 ->   638  pose_dist=0.457 m  closure_t=(+0.93,-0.36,+0.01) |t|=1.000 m  in-place 
+  1796642490.86 s  kf   939 ->   638  pose_dist=0.456 m  closure_t=(+0.94,-0.33,+0.02) |t|=1.000 m  in-place 
+  1796642493.93 s  kf   942 ->   638  pose_dist=0.455 m  closure_t=(+0.94,-0.34,+0.03) |t|=1.000 m  in-place 
+  1796642496.93 s  kf   945 ->   640  pose_dist=0.595 m  closure_t=(+0.89,-0.45,+0.01) |t|=1.000 m  displaced
+  1796642499.93 s  kf   948 ->   640  pose_dist=0.595 m  closure_t=(+0.88,-0.48,+0.02) |t|=1.000 m  displaced
+  1796642502.00 s  kf   950 ->   640  pose_dist=0.594 m  closure_t=(+0.88,-0.47,+0.01) |t|=1.000 m  displaced
+  1796642505.10 s  kf   953 ->   640  pose_dist=0.491 m  closure_t=(+0.92,-0.38,+0.01) |t|=1.000 m  in-place 
+  1796642507.10 s  kf   955 ->   640  pose_dist=0.350 m  closure_t=(+0.97,-0.25,-0.01) |t|=1.000 m  in-place 
+
+summary: 21 loop(s) = 13 in-place + 8 displaced

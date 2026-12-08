@@ -1,0 +1,11 @@
+db: /home/adminchen/.ros/xlerobot_nav_1mloop_20261207.db
+admin version: 0.23.13
+tables: Admin=1, Data=88, Feature=61816, GlobalDescriptor=0, Info=2, Link=186, Node=88, Statistics=2752, Word=27796
+
+global loop closures: 4 (keyframes: 88)
+  1796651060.99 s  kf   574 ->  2363  pose_dist=0.323 m  closure_t=(+0.93,-0.37,+0.02) |t|=1.000 m  in-place 
+  1796652893.03 s  kf  2360 ->  2455  pose_dist=0.140 m  closure_t=(+1.00,+0.03,+0.00) |t|=1.000 m  in-place 
+  1796652896.03 s  kf  2363 ->   574  pose_dist=0.323 m  closure_t=(+0.93,+0.37,-0.02) |t|=1.000 m  in-place 
+  1796652989.64 s  kf  2455 ->  2360  pose_dist=0.140 m  closure_t=(+1.00,-0.03,-0.00) |t|=1.000 m  in-place 
+
+summary: 4 loop(s) = 4 in-place + 0 displaced
