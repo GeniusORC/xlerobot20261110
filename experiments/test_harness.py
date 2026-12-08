@@ -2497,6 +2497,16 @@ def test_nav2_params():
     good.append(check("spin tool caps the commanded angle",
                       "MAX_ABS_DEG" in spin_src and
                       "refusing" in spin_src, True))
+    # 2026-12-08: the old timer-only loop turned +90 at 10 deg/s into only
+    # ~44 deg (servo accel ramp + slip).  The tool must now close the loop on
+    # the wheel encoders and stop on the measured angle, not a wall-clock
+    # duration, and must use the effective 0.543 m track.
+    good.append(check("spin tool closes the loop on encoder counts",
+                      "base_counts()" in spin_src and
+                      "accum_deg" in spin_src and
+                      "turn_step_deg" in spin_src, True))
+    good.append(check("spin tool uses the effective 0.543 m track",
+                      "WHEELBASE_M = 0.543" in spin_src, True))
     return all(good)
 
 

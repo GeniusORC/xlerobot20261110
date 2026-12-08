@@ -76,10 +76,14 @@ RTAB-Map **拒绝全部假回环**（平移 ~0.9 m / 航向 ~141°，24–37× 3
 执行的真实物理转向**。① 原地转 +90° 命令实测 +44.35°，IMU/odom/map 三方一致（±0.02°），
 `wheelbase 0.543` 再获三方验证；② 直线 0.3 m 偏航仅 +1.11°（odom=map，IMU +2.21° 含陀螺残偏），
 非系统性 −12°；③ `map→odom` 校正本轮已更新（−8.298→−22.637°），RTAB 视觉修正正常，
-短直线无回环锚点时校正不变是正常瞬态；④ **命令回路失配待修**：robot_api 命令侧 wheelbase 用
+短直线无回环锚点时校正不变是正常瞬态；④ **命令回路失配已修复（代码侧，待现场复核）**：robot_api 命令侧 wheelbase 用
 `0.414`（config 默认）而物理为 0.543 → 角速度命令被缩 ×0.762（另含伺服 acceleration=20 ramp
-损失，90° 命令实测只转 44.4°），`--wheelbase 0.543` 参数存在但未传。证据
-`docs/evidence/nav2_goal030_20261208/straight030_summary.txt`。
+损失，90° 命令实测只转 44.4°）。2026-12-08 收尾改动：`config.yaml` 命令侧统一 `wheelbase_m=0.543`
+（含注释与校准证据）；`spin.py` 由时间制改为**编码器反馈闭环**（10 Hz `/base/odom` 增量积分、
+到位死区 0.8°、deadline duration×2.5+8，不依赖 wheelbase 一致性也能转准）；lap_map/scan360/
+wheel_odom/validate 注释同步；test_harness 新增 2 断言。离线门禁 ALL PASS、回归 601 ok（599+2）。
+**待现场**：demo_manager 监管的 robot_api 重启使其命令侧生效（当前 pid 仍为旧 0.414），
+再复测原地 +90° 应转满 ~90°。证据 `docs/evidence/nav2_goal030_20261208/straight030_summary.txt`。
 **3×3 m 闭环仍未测**；
 舵机总线 2026-12-06 与 2026-12-07 现场各恢复一次（16/16、约 12 V，右轮接插件曾松动）；
 **真机 3D 对比验证（P6）、导航 3×3 m 闭环、独立硬件急停、PEAR 执行阶段（Phase B）

@@ -99,12 +99,13 @@ class WheelOdom(Node):
         radius = float(sample.get("wheel_radius_m", 0.0635))
         wheelbase = float(sample.get("wheelbase_m", 0.414))
         if self.args.wheelbase > 0.0:
-            # Calibrated *effective* track.  2026-12-07: a closed-loop 45 deg
-            # turn was registered against the depth cloud as 35.2 deg (+45)
-            # and 34.7 deg (-45), so the API geometry 0.414 over-estimates
-            # yaw by ~31 % on this floor (caster drag / wheel slip while
-            # pivoting).  0.543 makes a closed-loop turn land within ~1 deg
-            # of its target without restarting robot_api.
+            # Effective track, now also the config.yaml / robot_api command-side
+            # value (0.543).  2026-12-07 depth-registration calibration: a
+            # closed-loop 45 deg turn read as 35.2 deg (+45) / 34.7 deg (-45)
+            # against the depth cloud, so geometry 0.414 over-reported yaw by
+            # ~31 % on this floor (caster drag / wheel slip while pivoting).
+            # 0.543 made a closed-loop turn land within ~1 deg of its target;
+            # lap4 three-way check agreed 360.1/361.2/359.3 deg.
             wheelbase = self.args.wheelbase
         steps = int(sample.get("steps_per_rev", 4096))
 

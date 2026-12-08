@@ -4,7 +4,14 @@
 
 robot:
   wheel_radius_m: 0.0635       # 5-inch wheels; default upstream 0.05 is wrong
-  wheelbase_m: 0.414           # measured 2026-11-10 by 80° turn test (true ~0.41–0.42 m)
+  wheelbase_m: 0.543           # EFFECTIVE track, not geometry.  Command side and
+                               # odometry both use this: lap4 three-way check
+                               # 360.1/361.2/359.3 deg (max dev 1.2 deg) and
+                               # 2026-12-08 in-place +44.35 = IMU +44.37 = map
+                               # +44.35.  Geometry is ~0.41-0.42 (measured
+                               # 2026-11-10); the larger effective value absorbs
+                               # caster drag / wheel slip so a commanded body
+                               # rate equals the actual body rate.
   follow_standoff_m: 0.5       # target person distance in follow mode
   head_eye_tilt: -63.6         # normalized tilt at eye level (measured 2026-11-16)
   head_camera_height_m: 1.05   # D455 optical centre height on this build

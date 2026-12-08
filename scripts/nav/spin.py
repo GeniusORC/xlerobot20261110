@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Timed in-place rotation through the robot_api safety envelope.
+"""Encoder-feedback in-place rotation through the robot_api safety envelope.
 
 Why this exists
 ---------------
@@ -9,6 +9,17 @@ follow, so it emits tiny oscillating angular commands (~0.03 rad/s) and the
 goal checker times out -- see the 2026-12-06 investigation.  For a deliberate
 in-place turn, drive the base directly through ``/nav/velocity`` (the same
 short-lease endpoint the ROS bridge uses) instead of pretending it is a path.
+
+Feedback control
+----------------
+The loop reads ``/base/odom`` at ~10 Hz, integrates the body turn with the
+same effective 0.543 m track wheel odometry uses, and stops on the target
+angle instead of a wall-clock duration.  A pure timer would under-rotate by
+roughly half on this build: the servo acceleration ramp and wheel slip mean a
++90 command at 10 deg/s turned only ~44 deg in 9.7 s (2026-12-08).  The
+0.543 effective track on the command side (config.yaml robot.wheelbase_m) is
+what makes a commanded body rate equal the actual body rate; geometry 0.414
+would leave every open-loop turn ~24 % short.
 
 Safety
 ------
@@ -47,8 +58,13 @@ API = "http://127.0.0.1:8090"
 MAX_RATE_DEG_S = 17.0      # matches cmd_vel_bridge --max-angular default
 MAX_ABS_DEG = 180.0        # one command should never ask for a full spin
 WHEEL_RADIUS_M = 0.0635    # config.yaml robot.wheel_radius_m
-WHEELBASE_M = 0.414        # config.yaml robot.wheelbase_m
-WHEEL_IDS = (9, 10)        # bus 2: base_left_wheel, base_right_wheel
+# Effective track shared by command conversion and wheel odometry
+# (config.yaml robot.wheelbase_m).  Using the 0.543 effective value on the
+# command side makes a commanded body rate equal the actual body rate; using
+# geometry 0.414 leaves every open-loop turn ~24 % short (the 2026-12-08
+# +90 command turned only +44.4 deg, exactly 0.414/0.543 * 90).
+WHEELBASE_M = 0.543
+STEPS_PER_REV = 4096
 
 
 def request(method: str, path: str, payload=None, timeout: float = 3.0):
@@ -77,19 +93,36 @@ def status():
         return {}
 
 
-def wheel_position(mid: int):
-    code, body = request("GET", f"/motor/2/{mid}")
-    if code != 200:
-        return None
-    value = body.get("Present_Position")
-    return int(value) if value is not None else None
-
-
 def signed_delta(before: int, after: int) -> int:
     delta = (after - before) % 4096
     if delta > 2048:
         delta -= 4096
     return delta
+
+
+def base_counts():
+    """Latest absolute wheel counts from robot_api (both wheels in one read)."""
+    code, body = request("GET", "/base/odom", timeout=2.0)
+    if code != 200:
+        return None
+    return int(body.get("left")), int(body.get("right"))
+
+
+M_PER_COUNT = 2.0 * math.pi * WHEEL_RADIUS_M / STEPS_PER_REV
+
+
+def turn_step_deg(prev_left: int, prev_right: int, left: int, right: int) -> float:
+    """Body rotation (degrees) for ONE encoder sample step.
+
+    Incremental, like ``lap_map.Odom.step``: each 10 Hz sample delta is only a
+    few counts, so ``signed_delta``'s half-turn unwrap never wraps.  Computing
+    the running angle from an *absolute* baseline instead would wrap at ~42 deg
+    per wheel (4379 counts for a 90 deg body turn) and make the feedback loop
+    think the turn had reversed.  Sign: both registers increase for CCW.
+    """
+    dl = signed_delta(prev_left, left)
+    dr = signed_delta(prev_right, right)
+    return math.degrees((dl + dr) * M_PER_COUNT / WHEELBASE_M)
 
 
 def safety_problem(state: dict):
@@ -148,7 +181,11 @@ def main(argv=None) -> int:
     print(f"nav ready ({note}); turning {args.deg:+.0f} deg at {args.rate:.1f} deg/s",
           flush=True)
 
-    before = {mid: wheel_position(mid) for mid in WHEEL_IDS}
+    counts0 = base_counts()
+    if counts0 is None:
+        print("could not read /base/odom baseline", file=sys.stderr)
+        return 2
+    left0, right0 = counts0
 
     duration = abs(args.deg) / args.rate
     direction = 1.0 if args.deg >= 0 else -1.0
@@ -156,16 +193,33 @@ def main(argv=None) -> int:
     sent = 0
     start = time.monotonic()
     last_check = 0.0
+    last_poll = 0.0
     aborted = None
+    reached = False
+    prev = (left0, right0)
+    accum_deg = 0.0
     try:
-        while time.monotonic() - start < duration:
+        while time.monotonic() - start < duration * 2.5 + 8.0:
+            now = time.monotonic()
+            # Read the encoders at ~10 Hz and stop once the measured body turn
+            # crosses the target.  This is feedback control: the old timer-only
+            # loop stopped after duration even when the base had moved ~45 % of
+            # the requested turn (low servo acceleration ramp + slip).
+            if now - last_poll >= 0.1:
+                last_poll = now
+                counts = base_counts()
+                if counts is not None:
+                    accum_deg += turn_step_deg(prev[0], prev[1], *counts)
+                    prev = counts
+                    if abs(accum_deg) >= abs(args.deg) - 0.8:
+                        reached = True
+                        break
             code, body = request("POST", "/nav/velocity",
                                  {"x": 0.0, "theta": theta}, timeout=2.0)
             if code != 200:
                 aborted = f"/nav/velocity refused: {code} {body}"
                 break
             sent += 1
-            now = time.monotonic()
             if now - last_check > 0.5:
                 problem = safety_problem(status())
                 if problem:
@@ -178,17 +232,13 @@ def main(argv=None) -> int:
         time.sleep(0.3)
         code, body = request("POST", "/nav", {"on": False}, timeout=10.0)
 
+    # Report the measured turn from the same encoder source the loop used.
     time.sleep(0.3)
-    after = {mid: wheel_position(mid) for mid in WHEEL_IDS}
-    left = right = None
-    if before.get(9) is not None and after.get(9) is not None:
-        dl = signed_delta(before[9], after[9])
-        dr = signed_delta(before[10], after[10]) if before.get(10) is not None and after.get(10) is not None else 0
-        left, right = dl, dr
-        # Mirror-mounted wheels: for a CCW turn both registers increase.
-        est_deg = (dl + dr) / 4096.0 * 360.0 * WHEEL_RADIUS_M / WHEELBASE_M
-        print("wheel delta counts: left=%+d right=%+d" % (dl, dr), flush=True)
-        print("estimated body rotation from wheels: %+.1f deg (command %+.1f)"
+    after = base_counts()
+    est_deg = accum_deg
+    if after is not None:
+        print("final counts: left=%d right=%d" % (after[0], after[1]), flush=True)
+        print("measured body rotation from wheels: %+.1f deg (command %+.1f)"
               % (est_deg, args.deg), flush=True)
 
     print("commands sent: %d (%.1fs)" % (sent, time.monotonic() - start), flush=True)
@@ -197,10 +247,9 @@ def main(argv=None) -> int:
     if aborted:
         print(f"ABORTED: {aborted}", file=sys.stderr)
         return 4
-    elapsed = time.monotonic() - start
-    if elapsed < duration * 0.8:
-        print(f"warning: stopped early ({elapsed:.1f}s of {duration:.1f}s)",
-              file=sys.stderr)
+    if not reached:
+        print(f"warning: encoder feedback did not reach {args.deg:+.0f} deg "
+              f"within the deadline", file=sys.stderr)
         return 1
     return 0
 

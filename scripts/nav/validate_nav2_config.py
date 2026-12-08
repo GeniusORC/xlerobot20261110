@@ -130,7 +130,8 @@ def validate_doc(doc, cfg: dict) -> list[str]:
                 f"collision_monitor polygon {name} needs footprint_topic")
 
     # Both costmaps: voxel/obstacle layers from the same cloud, same height
-    # band, and a footprint that is wider than the bare wheelbase (0.414 m).
+    # band, and a footprint that is wider than the bare wheelbase geometry
+    # (~0.41-0.42 m).  The 0.40 m footprint is measured including the arms.
     for costmap in ("local_costmap", "global_costmap"):
         params = _ros_params(costmap, doc)
         footprint_text = params.get("footprint")

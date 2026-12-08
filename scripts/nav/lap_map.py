@@ -45,6 +45,10 @@ class Odom:
         sample = api("/base/odom")
         self.left, self.right = sample["left"], sample["right"]
         self.radius = float(sample.get("wheel_radius_m", 0.0635))
+        # robot_api now reports the effective 0.543 m track (config.yaml), the
+        # same value wheel odometry integrates with; 0.414 here is only a
+        # fallback for a robot_api that does not report (never trust a stale
+        # geometry figure to mask a dead bus).
         self.wheelbase = float(wheelbase_override or
                                sample.get("wheelbase_m", 0.414))
         self.steps = int(sample.get("steps_per_rev", DEFAULT_STEPS))
@@ -133,11 +137,10 @@ def drive(odom, distance, speed):
 
 def turn_to(odom, target_deg, rate):
     start = math.degrees(odom.dth)
-    # robot_api converts theta to wheel speeds with its own 0.414 m track,
-    # while the odometry now integrates with the calibrated 0.543 m track, so
-    # a 6 deg/s command turns the body at only ~4.2 deg/s.  Size the deadline
-    # from the whole requested sweep once; using the shrinking remaining error
-    # aborted a perfectly healthy turn at 71 deg (seen 2026-12-07).
+    # Command side and odometry now share the effective 0.543 m track, so a
+    # 6 deg/s command turns the body at ~6 deg/s.  Keep a generous deadline
+    # (the servo acceleration ramp is still slow); the loop closes on odom.dth
+    # and stops within 0.8 deg, so an accurate-but-slow turn completes safely.
     deadline = abs(target_deg - start) / rate * 3.0 + 8.0
     stall = 0.0
     t0 = time.monotonic()

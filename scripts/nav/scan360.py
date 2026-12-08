@@ -59,6 +59,8 @@ class Odom:
         sample = api("/base/odom")
         self.left, self.right = sample["left"], sample["right"]
         self.radius = float(sample.get("wheel_radius_m", 0.0635))
+        # Effective 0.543 m track from robot_api/config; 0.414 is only a
+        # fallback for a robot_api that does not report the field.
         self.wheelbase = float(wheelbase_override or
                                sample.get("wheelbase_m", 0.414))
         self.steps = int(sample.get("steps_per_rev", DEFAULT_STEPS))
