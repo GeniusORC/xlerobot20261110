@@ -1,0 +1,10 @@
+start heading=0  geometry L=0.543 m r=0.0635 m  counter-clockwise
+[1/8] long  +2.5 m   ds=+2.499 m heading=+1.0 deg (51.6s)
+[2/8] turn  +90      ds=+2.512 m heading=+89.5 deg (17.8s)
+[3/8] short +0.7 m   ds=+3.160 m heading=+91.1 deg (13.9s)
+[4/8] turn  +90      ds=+3.173 m heading=+179.6 deg (17.8s)
+[5/8] long  +2.5 m   ds=+5.673 m heading=+181.6 deg (51.7s)
+[6/8] turn  +90      ds=+5.688 m heading=+269.6 deg (17.7s)
+[7/8] short +0.7 m   ds=+6.337 m heading=+271.1 deg (13.9s)
+[8/8] turn  +90      ds=+6.351 m heading=+359.3 deg (17.7s)
+FINAL ds=+6.351 m heading=+359.3 deg

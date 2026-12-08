@@ -650,3 +650,44 @@ HTTP 409: navigation is off
 
 证据：`docs/evidence/lap25x065_abort_20261208/`（README + 密扫表 + 环线日志 +
 两份 IMU CSV + 硬件 66/63/80 °C 迁移 + DB 报告）。
+
+### 9.7 2026-12-08 晚间：新位置全 8 腿闭环（lap4）+ 总线争用修复
+
+车被搬动后**重新摆位 + 新 10° 密扫**（36 扇区、6.0 m；odom 349.2° / IMU 354.5°；
+护栏未 latch）。关键净空：0/10° >6.0/5.74 m，20–100° 2.02–3.59，110–140° 1.86–2.07，
+150–160° 3.75/3.69，170–250° 1.15–1.26（后墙），260–320° 1.36–1.51，330–350° 2.15/4.31/>6。
+
+**起跑两次失败，根因是 `/nav` 入口总线争用**（`robot_api` 的 `stop_base()` 直接写总线，
+绕过 `BUS_LOCK`，与 20 Hz `/base/odom` 读并发触发 STS `Port is in use`，`/nav on` 回 500）：
+修复 = `_stop_base()` 全部走 `_rmw` 锁 + `_rmw` 对 `Port is in use` 重试 2 次
+（`BUS_RETRY_S=0.15`，不持锁等待）；离线回归新增 `test_bus_retry` 5 项 → **599 项全绿**；
+现场连续 2 次 `/nav on` HTTP 200、头部锁定、轮子计数不变。
+
+随后完整 8 腿跑通：
+
+```
+[1/8] long  +2.5   ds=+2.499  heading=+1.0   (51.6s)
+[2/8] turn  +90                heading=+89.5  (17.8s)
+[3/8] short +0.7   ds=+3.160  heading=+91.1  (13.9s)
+[4/8] turn  +90                heading=+179.6 (17.8s)
+[5/8] long  +2.5   ds=+5.673  heading=+181.6 (51.7s)
+[6/8] turn  +90                heading=+269.6 (17.7s)
+[7/8] short +0.7   ds=+6.337  heading=+271.1 (13.9s)
+[8/8] turn  +90                heading=+359.3 (17.7s)
+FINAL ds=+6.351 m heading=+359.3 deg   (rc=0)
+```
+
+**三方航向核对（终点）**：原始编码器积分（轮距 0.543，5 Hz 采样解绕）**+360.1°**、
+IMU **+361.2°**、lap_map 自报 **+359.3°**——最大偏差 1.2°，**11° 差不再复现**。
+结论：11° 差来自上次 409 掐断瞬间 `/odom` 与 IMU 的时间对齐 + 旧代码 18 次回绕丢增量，
+不是 wheel_odom 的系统缺陷。
+
+**两修复现场验证**：中途一次 `base_right_wheel 74 °C` → `thermal_confirm=1/2` **未停车**
+（下采样回 41 °C）；全程 `grep -c "encoder jump" launch.log` = **0**（上一圈 18 次），
+>2048 counts 的 39 个 tick 全部为正常回绕。
+
+**未达成**：RTAB-Map 本轮 432 次 loop closure **全部 rejected**（无 accepted），
+视觉独立闭环仍缺失；护栏在环线后静止期按 0.60 m 拉停 13 次（最小 0.33 m，后墙方向）。
+
+证据：`docs/evidence/lap25x065_full_20261208/`（README + lap 日志 + IMU/计数采样 CSV +
+分析脚本/输出 + 密扫表 + 护栏日志）。活地图 `~/.ros/xlerobot_nav.db`（58 MB，local map=134）。

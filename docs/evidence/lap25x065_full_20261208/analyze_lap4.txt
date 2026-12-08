@@ -1,0 +1,25 @@
+sampler 1072 rows  1796724074.011 -> 1796724288.512 (214.5 s)
+counts  left 2924 -> 3724  right 584 -> 2053
+unwrapped  left +82720  right -47683 counts
+wheel distance  left +8.058 m  right -4.645 m  mean +1.706 m
+counts heading  track 0.543 m -> +360.1 deg  (mod 360: 0.1)
+counts heading  track 0.414 m -> +472.3 deg (robot_api's nominal value; not what the nodes use)
+cross-check: counts +0.1  lap_map 359.3  IMU +1.2 past 360
+IMU window 1796724077.849 -> 1796724285.631 (2016 samples)
+IMU heading     +0.0 -> +361.2 deg  delta +1.2 deg (wrapped 0..360)
+
+lap_map legs:
+  start heading=0  geometry L=0.543 m r=0.0635 m  counter-clockwise
+  [1/8] long  +2.5 m   ds=+2.499 m heading=+1.0 deg (51.6s)
+  [2/8] turn  +90      ds=+2.512 m heading=+89.5 deg (17.8s)
+  [3/8] short +0.7 m   ds=+3.160 m heading=+91.1 deg (13.9s)
+  [4/8] turn  +90      ds=+3.173 m heading=+179.6 deg (17.8s)
+  [5/8] long  +2.5 m   ds=+5.673 m heading=+181.6 deg (51.7s)
+  [6/8] turn  +90      ds=+5.688 m heading=+269.6 deg (17.7s)
+  [7/8] short +0.7 m   ds=+6.337 m heading=+271.1 deg (13.9s)
+  [8/8] turn  +90      ds=+6.351 m heading=+359.3 deg (17.7s)
+  FINAL ds=+6.351 m heading=+359.3 deg
+
+largest single-tick delta: left 4047  right 49 counts over 0.201 s
+ticks with >2048 counts: 39
+ticks with >512 counts: 0 (expect wrap-only)
