@@ -4,9 +4,20 @@
 The head is locked during navigation (pan 0, tilt NAV_TILT, see
 scripts/robot_api.py), so the camera body rotates exactly with the base.
 The gyro rate is published in the camera optical frame (x right, y down,
-z forward); the base yaw rate is its projection onto the base vertical:
+z forward).  The locked camera is level: the base_link->camera_link TF is
+an identity rotation (z offset only), so the base vertical is the camera
+y axis and, with y pointing DOWN, a counter-clockwise base yaw (positive
+world-z spin) reads as negative wy:
 
-    yaw_rate = cos(tilt) * wx + sin(tilt) * wz        (tilt in radians)
+    yaw_rate = -wy
+
+Note: NAV_TILT=-63.6 is the tilt *servo* position that makes the camera
+level, not the optical depression angle.  An earlier revision projected
+cos(tilt)*wx + sin(tilt)*wz, which assumes the camera looks 63.6 deg down;
+on the real (level) camera that expression reads only the tiny wz
+component (~4% of the true rate) and was wrong by a factor of ~20.
+Verified 2026-12-08 on a 330 deg in-place sweep: this formula gives
+327.4 deg vs 329.3 deg from wheel odometry (1.9 deg apart).
 
 Run it alongside a lap for an independent (non-wheel) check of the
 360-degree turn and of accumulated wheel slip over the whole loop:
@@ -37,13 +48,12 @@ from sensor_msgs.msg import Imu
 
 
 class Recorder:
-    def __init__(self, path: str, tilt_rad: float):
+    def __init__(self, path: str):
         self.f = open(path, "w", newline="")
         self.w = csv.writer(self.f)
         self.w.writerow(["t_s", "wx", "wy", "wz", "yaw_rate",
                          "heading_rad", "heading_deg"])
         self.f.flush()
-        self.cos_t, self.sin_t = math.cos(tilt_rad), math.sin(tilt_rad)
         self.heading = 0.0
         self.n = 0
         self.bias = None                # rad/s, estimated over the first 1 s
@@ -55,7 +65,7 @@ class Recorder:
         self._last_row_t = 0.0
 
     def sample(self, wx: float, wy: float, wz: float) -> None:
-        yr = self.cos_t * wx + self.sin_t * wz
+        yr = -wy                        # level camera: base yaw = -wy
         t = time.time()
         if self._t0 is None:
             self._t0 = t
@@ -109,18 +119,21 @@ def main() -> int:
         description="Record the D455 gyro and integrate base heading.")
     ap.add_argument("--out", required=True, help="CSV output path")
     ap.add_argument("--topic", default="/camera/camera/gyro/sample")
-    ap.add_argument("--tilt-deg", type=float, default=-63.6,
-                    help="locked-head tilt, NAV_TILT in scripts/robot_api.py")
     args = ap.parse_args()
 
     rclpy.init()
-    rec = Recorder(args.out, math.radians(args.tilt_deg))
+    rec = Recorder(args.out)
     signal.signal(signal.SIGTERM, rec.stop)
     signal.signal(signal.SIGINT, rec.stop)
-    print(f"imu_heading: {args.topic} tilt={args.tilt_deg} deg -> {args.out}",
-          flush=True)
+    print(f"imu_heading: {args.topic} -> {args.out}", flush=True)
     node = GyroNode(args.topic, rec)
-    rclpy.spin(node)
+    try:
+        rclpy.spin(node)
+    except Exception:
+        # stop() calls rclpy.shutdown() from the signal handler; the spin
+        # loop then raises RCLError on its next wait.  The CSV was already
+        # finalized, so treat this as a clean exit.
+        pass
     print(f"imu_heading: {rec.n} samples, "
           f"delta_heading={math.degrees(rec.heading):.2f} deg", flush=True)
     return 0
