@@ -16,8 +16,10 @@ Run it alongside a lap for an independent (non-wheel) check of the
 
 CSV columns: t_s, wx, wy, wz, yaw_rate, heading_rad, heading_deg
 (rate in rad/s, heading accumulated from the start of the recording; a
-``# end`` row with the total delta is written on SIGTERM/SIGINT).
-Flushes ~every second so a hard kill loses at most ~1 s of samples.
+``# end`` row with the estimated bias and the total delta is written on
+SIGTERM/SIGINT).  The gyro bias is estimated over the first second and
+subtracted, so the robot must be static when the recorder starts.
+Heading rows are written at ~10 Hz and flushed immediately.
 """
 from __future__ import annotations
 
@@ -44,21 +46,37 @@ class Recorder:
         self.cos_t, self.sin_t = math.cos(tilt_rad), math.sin(tilt_rad)
         self.heading = 0.0
         self.n = 0
+        self.bias = None                # rad/s, estimated over the first 1 s
+        self._t0 = None
+        self._bias_sum = 0.0
+        self._bias_n = 0
         self._last_t = None
         self._last_yr = 0.0
+        self._last_row_t = 0.0
 
     def sample(self, wx: float, wy: float, wz: float) -> None:
         yr = self.cos_t * wx + self.sin_t * wz
         t = time.time()
+        if self._t0 is None:
+            self._t0 = t
+        if self.bias is None:           # startup bias window (robot static)
+            self._bias_sum += yr
+            self._bias_n += 1
+            if t - self._t0 >= 1.0:
+                self.bias = self._bias_sum / self._bias_n
+            return
         if self._last_t is not None:
-            self.heading += 0.5 * (yr + self._last_yr) * (t - self._last_t)
+            self.heading += 0.5 * ((yr - self.bias)
+                                   + (self._last_yr - self.bias)) \
+                * (t - self._last_t)
         self._last_t, self._last_yr = t, yr
         self.n += 1
-        if self.n % 199 == 0:          # ~1 s at the 199 Hz gyro rate
+        if t - self._last_row_t >= 0.1:     # ~10 Hz trace
             self._row(t, wx, wy, wz, yr)
 
     def _row(self, t: float, wx: float, wy: float, wz: float,
              yr: float) -> None:
+        self._last_row_t = t
         self.w.writerow([f"{t:.3f}", f"{wx:.5f}", f"{wy:.5f}",
                          f"{wz:.5f}", f"{yr:.5f}", f"{self.heading:.5f}",
                          f"{math.degrees(self.heading):.3f}"])
@@ -66,7 +84,8 @@ class Recorder:
 
     def stop(self, _sig=None, _frame=None) -> None:
         self._row(time.time(), 0.0, 0.0, 0.0, 0.0)
-        self.w.writerow(["# end", self.n,
+        bias = "none" if self.bias is None else f"{self.bias:.5f} rad/s"
+        self.w.writerow(["# end", self.n, f"bias={bias}",
                          f"delta_heading={self.heading:.4f} rad",
                          f"{math.degrees(self.heading):.2f} deg"])
         self.f.flush()
