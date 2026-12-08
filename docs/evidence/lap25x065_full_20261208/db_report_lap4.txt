@@ -1,0 +1,57 @@
+db: /home/adminchen/.ros/xlerobot_nav.db
+admin version: 0.23.13
+tables: Admin=1, Data=134, Feature=110781, GlobalDescriptor=0, Info=2, Link=334, Node=134, Statistics=2303, Word=39708
+
+global loop closures: 50 (keyframes: 134)
+  1796723008.89 s  kf     1 ->   202  pose_dist=0.429 m  closure_t=(+0.94,+0.35,-0.00) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->   203  pose_dist=0.326 m  closure_t=(+0.97,+0.25,-0.00) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->   206  pose_dist=0.162 m  closure_t=(+1.00,+0.09,-0.00) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->  1056  pose_dist=0.157 m  closure_t=(+1.00,+0.08,-0.01) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->  1061  pose_dist=0.156 m  closure_t=(+1.00,+0.08,-0.01) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->  1063  pose_dist=0.155 m  closure_t=(+1.00,+0.08,-0.01) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->  1065  pose_dist=0.155 m  closure_t=(+1.00,+0.08,-0.01) |t|=1.000 m  in-place 
+  1796723008.89 s  kf     1 ->  1067  pose_dist=0.154 m  closure_t=(+1.00,+0.08,-0.01) |t|=1.000 m  in-place 
+  1796723108.66 s  kf    99 ->   193  pose_dist=1.188 m  closure_t=(+0.37,+0.93,-0.01) |t|=1.000 m  displaced
+  1796723108.66 s  kf    99 ->  1081  pose_dist=0.553 m  closure_t=(+0.89,+0.46,-0.00) |t|=1.000 m  displaced
+  1796723108.66 s  kf    99 ->  1084  pose_dist=0.554 m  closure_t=(+0.89,+0.46,+0.00) |t|=1.000 m  displaced
+  1796723108.66 s  kf    99 ->  1087  pose_dist=0.552 m  closure_t=(+0.89,+0.46,+0.00) |t|=1.000 m  displaced
+  1796723108.66 s  kf    99 ->  1090  pose_dist=0.550 m  closure_t=(+0.89,+0.46,-0.00) |t|=1.000 m  displaced
+  1796723108.66 s  kf    99 ->  1093  pose_dist=0.552 m  closure_t=(+0.89,+0.46,+0.00) |t|=1.000 m  displaced
+  1796723126.84 s  kf   117 ->  1119  pose_dist=0.145 m  closure_t=(+0.99,+0.09,-0.07) |t|=1.000 m  in-place 
+  1796723126.84 s  kf   117 ->  1124  pose_dist=0.016 m  closure_t=(+0.99,-0.13,-0.02) |t|=1.000 m  in-place 
+  1796723126.84 s  kf   117 ->  1127  pose_dist=0.016 m  closure_t=(+0.97,-0.23,-0.08) |t|=1.000 m  in-place 
+  1796723129.84 s  kf   120 ->   144  pose_dist=1.184 m  closure_t=(+0.28,-0.96,-0.02) |t|=1.000 m  displaced
+  1796723154.45 s  kf   144 ->   120  pose_dist=1.184 m  closure_t=(+0.28,+0.96,-0.00) |t|=1.000 m  displaced
+  1796723204.51 s  kf   193 ->    99  pose_dist=1.188 m  closure_t=(+0.37,-0.93,-0.01) |t|=1.000 m  displaced
+  1796723213.88 s  kf   202 ->     1  pose_dist=0.429 m  closure_t=(+0.94,-0.35,-0.00) |t|=1.000 m  in-place 
+  1796723213.88 s  kf   202 ->  1072  pose_dist=0.277 m  closure_t=(+0.96,-0.28,-0.01) |t|=1.000 m  in-place 
+  1796723213.88 s  kf   202 ->  1075  pose_dist=0.279 m  closure_t=(+0.96,-0.28,-0.01) |t|=1.000 m  in-place 
+  1796723213.88 s  kf   202 ->  1078  pose_dist=0.280 m  closure_t=(+0.96,-0.28,-0.01) |t|=1.000 m  in-place 
+  1796723214.91 s  kf   203 ->     1  pose_dist=0.326 m  closure_t=(+0.97,-0.25,+0.00) |t|=1.000 m  in-place 
+  1796723218.11 s  kf   206 ->     1  pose_dist=0.162 m  closure_t=(+1.00,-0.09,+0.00) |t|=1.000 m  in-place 
+  1796724086.45 s  kf  1056 ->     1  pose_dist=0.157 m  closure_t=(+1.00,-0.08,+0.01) |t|=1.000 m  in-place 
+  1796724091.66 s  kf  1061 ->     1  pose_dist=0.156 m  closure_t=(+1.00,-0.08,+0.01) |t|=1.000 m  in-place 
+  1796724093.82 s  kf  1063 ->     1  pose_dist=0.155 m  closure_t=(+1.00,-0.08,+0.01) |t|=1.000 m  in-place 
+  1796724095.89 s  kf  1065 ->     1  pose_dist=0.155 m  closure_t=(+1.00,-0.08,+0.01) |t|=1.000 m  in-place 
+  1796724097.99 s  kf  1067 ->     1  pose_dist=0.154 m  closure_t=(+1.00,-0.08,+0.01) |t|=1.000 m  in-place 
+  1796724103.09 s  kf  1072 ->   202  pose_dist=0.277 m  closure_t=(+0.96,+0.28,+0.01) |t|=1.000 m  in-place 
+  1796724106.13 s  kf  1075 ->   202  pose_dist=0.279 m  closure_t=(+0.96,+0.28,+0.01) |t|=1.000 m  in-place 
+  1796724109.16 s  kf  1078 ->   202  pose_dist=0.280 m  closure_t=(+0.96,+0.28,+0.01) |t|=1.000 m  in-place 
+  1796724112.16 s  kf  1081 ->    99  pose_dist=0.553 m  closure_t=(+0.89,-0.46,-0.00) |t|=1.000 m  displaced
+  1796724115.20 s  kf  1084 ->    99  pose_dist=0.554 m  closure_t=(+0.89,-0.46,-0.00) |t|=1.000 m  displaced
+  1796724118.27 s  kf  1087 ->    99  pose_dist=0.552 m  closure_t=(+0.89,-0.46,-0.00) |t|=1.000 m  displaced
+  1796724121.27 s  kf  1090 ->    99  pose_dist=0.550 m  closure_t=(+0.89,-0.46,-0.00) |t|=1.000 m  displaced
+  1796724124.27 s  kf  1093 ->    99  pose_dist=0.552 m  closure_t=(+0.89,-0.46,+0.00) |t|=1.000 m  displaced
+  1796724150.81 s  kf  1119 ->   117  pose_dist=0.145 m  closure_t=(+0.99,-0.10,+0.07) |t|=1.000 m  in-place 
+  1796724156.08 s  kf  1124 ->   117  pose_dist=0.016 m  closure_t=(+0.99,+0.13,+0.02) |t|=1.000 m  in-place 
+  1796724159.18 s  kf  1127 ->   117  pose_dist=0.016 m  closure_t=(+0.97,+0.23,+0.07) |t|=1.000 m  in-place 
+  1796724178.73 s  kf  1146 ->  1174  pose_dist=0.495 m  closure_t=(+0.87,-0.49,-0.01) |t|=1.000 m  in-place 
+  1796724178.73 s  kf  1146 ->  1177  pose_dist=0.496 m  closure_t=(+0.86,-0.51,-0.01) |t|=1.000 m  in-place 
+  1796724180.73 s  kf  1148 ->  1172  pose_dist=0.319 m  closure_t=(+0.95,-0.32,-0.01) |t|=1.000 m  in-place 
+  1796724180.73 s  kf  1148 ->  1179  pose_dist=0.321 m  closure_t=(+0.94,-0.33,-0.01) |t|=1.000 m  in-place 
+  1796724205.14 s  kf  1172 ->  1148  pose_dist=0.319 m  closure_t=(+0.95,+0.32,+0.01) |t|=1.000 m  in-place 
+  1796724207.20 s  kf  1174 ->  1146  pose_dist=0.495 m  closure_t=(+0.87,+0.49,+0.00) |t|=1.000 m  in-place 
+  1796724210.31 s  kf  1177 ->  1146  pose_dist=0.496 m  closure_t=(+0.86,+0.51,+0.01) |t|=1.000 m  in-place 
+  1796724212.41 s  kf  1179 ->  1148  pose_dist=0.321 m  closure_t=(+0.94,+0.33,+0.01) |t|=1.000 m  in-place 
+
+summary: 50 loop(s) = 36 in-place + 14 displaced

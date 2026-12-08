@@ -686,8 +686,13 @@ IMU **+361.2°**、lap_map 自报 **+359.3°**——最大偏差 1.2°，**11° 
 （下采样回 41 °C）；全程 `grep -c "encoder jump" launch.log` = **0**（上一圈 18 次），
 >2048 counts 的 39 个 tick 全部为正常回绕。
 
-**未达成**：RTAB-Map 本轮 432 次 loop closure **全部 rejected**（无 accepted），
-视觉独立闭环仍缺失；护栏在环线后静止期按 0.60 m 拉停 13 次（最小 0.33 m，后墙方向）。
+**未达成 → 修正为达成**：RTAB 运行时 432 条 loop-closure WARN 曾被误读为"全 rejected=未闭环"。
+其实那些是 inliers 不足（`Rtabmap.cpp:3172`）与图优化后超 `RGBD/OptimizeMaxError=3σ` 的批次回滚
+（`Rtabmap.cpp:4018/4062`），被回滚条目不进最终库。**最终库 `~/.ros/xlerobot_nav.db`
+（18:23 停栈落盘）有 50 条全局闭合 = 36 原地 + 14 带位移**，含环线途中带位移闭合
+（99→1081/1084/1087/1090/1093，pose_dist ≈0.55 m），地图已被回环优化——**视觉闭环达成**。
+护栏在环线后静止期按 0.60 m 拉停 13 次（最小 0.33 m，后墙方向）。
 
 证据：`docs/evidence/lap25x065_full_20261208/`（README + lap 日志 + IMU/计数采样 CSV +
-分析脚本/输出 + 密扫表 + 护栏日志）。活地图 `~/.ros/xlerobot_nav.db`（58 MB，local map=134）。
+分析脚本/输出 + `db_report_lap4.txt` 50 条闭合 + 密扫表 + 护栏日志）。活地图
+`~/.ros/xlerobot_nav.db`（61 MB，134 关键帧）。
