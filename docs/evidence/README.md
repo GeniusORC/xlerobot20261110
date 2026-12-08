@@ -9,7 +9,8 @@
 | 2026-12-07 360° + 1.8 m 外伸（21 条回环） | `~/.ros/xlerobot_nav_outback18_20261207.db`（35 M） |
 | 2026-12-08 换位（走廊）扫描 | `~/.ros/xlerobot_nav_spot2_20261208.db` |
 | 2026-12-08 2.5×0.65 m 环线（5/8 中止） | `~/.ros/xlerobot_nav_abort_lap25x065_20261208.db`（55.7 M） |
-| 2026-12-08 2.5×0.65 m 全 8 腿环线（lap4，当前活地图） | `~/.ros/xlerobot_nav.db`（58 M，local map=134） |
+| 2026-12-08 2.5×0.65 m 全 8 腿环线（lap4，快照归档） | `~/.ros/xlerobot_nav_lap4_20261208.db`（61 M，134 关键帧，**50 条全局闭合**，integrity ok） |
+| 2026-12-08 2.5×0.65 m 全 8 腿环线（lap4，当前活地图） | `~/.ros/xlerobot_nav.db`（61 M，供 Nav2 用） |
 
 ## 2026-12-08
 
