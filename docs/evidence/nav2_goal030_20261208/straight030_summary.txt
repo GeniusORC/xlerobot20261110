@@ -1,0 +1,41 @@
+Nav2 0.3 m STRAIGHT goal with full IMU cross-check — 2026-12-08 (drift diagnosis)
+
+Context: an earlier 0.5 m goal produced -11.99 deg unordered "heading drift". This run
+disambiguates whether that was physical turning (IMU agrees) or odometry/RTAB drift.
+
+Goal (map frame, new current heading preserved) : x=0.9947 y=0.0530 yaw=+0.379 rad (21.715 deg)
+Pre-motion map pose   : x=0.716 y=-0.058 yaw=+21.715 deg   (after the +44.4 in-place turn)
+Post-motion map pose  : x=0.949 y=0.032 yaw=+22.825 deg
+Displacement (map)    : dx=0.233 dy=0.090  |d|=0.250 m      (target 0.30, xy_tol 0.08)
+Heading change (map)  : +1.11 deg
+Odom->base_link       : yaw 44.350 -> 45.460 = +1.11 deg     (cumulative incl. prior 44.4 turn)
+IMU (D455 gyro)       : +2.21 deg during motion (residual ~0.008 deg/s static bias explains ~1 deg)
+Result                : SUCCEEDED (nav restored via bridge5 before goal)
+
+CONCLUSION
+----------
+* Straight-line heading drift is ~1 deg (normal floor slip / resume-bias), NOT the -12 deg anomaly.
+* Wheel odometry heading is TRUSTWORTHY: odom (+1.11) == map (+1.11) == IMU (+2.21, within bias).
+* map->odom correction IS updating now (-8.298 -> -22.637 after the in-place turn): RTAB visual
+  correction works; the earlier "frozen correction" during the 0.3/0.5 m goals was a short straight
+  with no visual loop anchor, a normal transient, not proof localisation is broken.
+* Therefore the 0.5 m goal's -11.99 deg was a REAL physical turn executed by the controller
+  (odom and map agree it happened), caused by RPP rotate_to_heading / transient obstacle avoidance,
+  not by wheel-odometry or RTAB drift.
+
+COMMAND-PATH FINDING (why spin 90 deg turned only 44.4 deg)
+---------------------------------
+robot_api command-side wheelbase = 0.414 (config default; --wheelbase 0.543 NOT passed).
+020 body turn command -> wheel raw via 0.414, but physical track is 0.543:
+   factor 0.414/0.543 = 0.762 on commanded angular velocity.
+Wheel servos reach only 60.3% of commanded raw speed over the 9.4 s spin
+   (measured 2170 counts -> 19.66 deg/s avg vs 32.6 deg/s intended):
+   low Acceleration register (wheel: acceleration 20) ramps slowly; spin.py is
+   TIME-based (duration = deg/rate) with NO feedback, so it cannot compensate.
+Combined: 0.762 * 0.603 = 0.459 -> commanded 10 deg/s delivered ~4.60 deg/s
+   -> 90 deg request produced ~44.3 deg in 9.4 s (matches 44.35 measured).
+Nav2 is UNAFFECTED: RPP/controller are feedback-looped on odometry yaw, so they
+   simply keep commanding until the pose is reached.
+NEXT-STEP RECOMMENDATION: pass --wheelbase 0.543 to robot_api (and update
+   config.yaml robot.wheelbase_m) so time-based tools (spin.py) and any open-loop
+   rotation match physics; update spin.py WHEELBASE_M + signed_delta wrap handling.
