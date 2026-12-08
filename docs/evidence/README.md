@@ -14,6 +14,13 @@
 
 ## 2026-12-08
 
+- `nav2_goal030_20261208/` — **Nav2 首次在已闭环地图上执行 0.30 m 前向目标 SUCCEEDED**：
+  实测 footprint 0.40×0.40 m（含手臂）+ `allow_unknown:false` + RTAB `localization:=true`；
+  map 位移 0.241 m / odom 0.2416 m / 编码器 wrap 复算 0.2408 m（−2.36°），`map→odom` 校正
+  运动前后不变；护栏 18:46–18:52 十余次急停为**多人经门**的真实拉停。另记录现场两坑
+  （双 `wheel_odom` 并发发布 `/odom`、活库被污染到 91 MB 后从快照恢复）。
+  详情见该目录 `README.md`。
+
 - `lap25x065_full_20261208/` — **全 8 腿 2.5×0.65 m 环线跑通（lap4，rc=0）**：
   环线原始日志、IMU CSV、`/base/odom` 5 Hz 原始计数采样、三方航向核对
   （原始编码器 +360.1° ≈ IMU +361.2° ≈ lap_map +359.3°，最大偏差 1.2°）、

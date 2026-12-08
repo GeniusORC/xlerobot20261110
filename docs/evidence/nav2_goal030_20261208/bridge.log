@@ -1,0 +1,1 @@
+[INFO] [1796727494.655095060] [xlerobot_cmd_vel_bridge]: bridging /cmd_vel -> http://127.0.0.1:8090/nav/velocity at 10 Hz (max 0.20 m/s, 20 deg/s)

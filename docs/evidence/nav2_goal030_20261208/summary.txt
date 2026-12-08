@@ -1,0 +1,15 @@
+Nav2 0.30 m forward goal — 2026-12-08 (first ground motion on the closed-loop map)
+
+Goal (map frame)      : x=0.330 y=-0.003 yaw=-0.1449 rad (0.30 m straight ahead, heading -8.30 deg)
+Pre-motion map pose   : x=0.033 y=0.040 yaw=-8.298 deg
+Post-motion map pose  : x=0.272 y=0.009 yaw=-10.662 deg
+Displacement (map)    : dx=0.239 dy=-0.031  |d|=0.241 m   (target 0.30, within xy_goal_tolerance 0.08)
+Heading change        : -8.298 -> -10.662 deg  (-2.364 deg, within yaw_goal_tolerance 0.15 rad)
+Odom (wheel) pose     : x=0.2416 y=0.0035 (reports the same ~0.24 m; RTAB correction map->odom unchanged at (0.032,0.041,-8.298) across motion)
+Result                : SUCCEEDED elapsed=4.9 s (18:42:48 -> 18:42:53)
+Encoder wrap analysis : left 3730->1990 = +2356 ticks (one 0/4096 wrap), right 2067->3578 = -2585 (one wrap)
+                        ds=(2356-(-2585))*9.745e-5/2 = 0.2408 m; dtheta=(2356-2585)*9.745e-5/0.543 = -2.36 deg  (consistent)
+Safety                : front_guard 0.60 m armed throughout; 18:46-18:52 ten+ genuine stops (people passing the door),
+                        no guard trip during this 4.9 s motion; post-state nav=true zero velocity
+Stack                 : RTAB-Map localization mode (clean 61 MB lap4 DB, 134 nodes, 50 closures),
+                        Nav2 (controller/planner/bt_navigator active), cmd_vel_bridge max 0.20 m/s

@@ -121,7 +121,7 @@ def generate_launch_description():
             # RTAB-Map cannot parse.  Disable it here and launch the odometry
             # node below with the parameters as separate tokens.
             "visual_odometry": "false",
-            "localization": "false",
+            "localization": LaunchConfiguration("localization"),
             # base_link sits only ~4 cm above the floor, so RTAB-Map's default
             # Grid/MaxGroundHeight=0.0 labels the floor itself as an obstacle
             # whenever depth noise crosses zero -- the grid then fills into a
@@ -226,6 +226,11 @@ def generate_launch_description():
             default_value=PathJoinSubstitution(
                 [EnvironmentVariable("HOME"), ".ros", "xlerobot_nav.db"]),
             description="RTAB-Map database (map + loop closures)"),
+        DeclareLaunchArgument(
+            "localization", default_value="false",
+            description="RTAB-Map localization mode (load the map, do NOT add "
+                        "keyframes); required when Nav2 navigates on a saved "
+                        "map.  Default false = incremental mapping."),
         DeclareLaunchArgument(
             "rtabmap_viz", default_value="false",
             description="open the RTAB-Map 3D viewer (on-site debugging)"),

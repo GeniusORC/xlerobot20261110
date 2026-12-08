@@ -141,10 +141,10 @@ def validate_doc(doc, cfg: dict) -> list[str]:
                 polygon = ast.literal_eval(footprint_text)
                 xs = [abs(p[0]) for p in polygon]
                 ys = [abs(p[1]) for p in polygon]
-                if max(xs) < 0.45 or max(ys) < 0.30:
+                if max(xs) < 0.20 or max(ys) < 0.20:
                     problems.append(
-                        f"{costmap} footprint looks smaller than the robot "
-                        "(arms included); measure before enabling Nav2")
+                        f"{costmap} footprint smaller than the measured "
+                        "0.40 x 0.40 m envelope (2026-12-08, arms parked)")
             except (ValueError, SyntaxError, IndexError):
                 problems.append(f"{costmap} footprint is not a valid polygon")
 
