@@ -1,0 +1,5 @@
+start heading=0  geometry L=0.543 m r=0.0635 m  counter-clockwise
+[1/8] long  +4.0 m   ds=+3.999 m heading=+1.6 deg (82.3s)
+[2/8] turn  +90      ds=+4.013 m heading=+89.2 deg (17.6s)
+HTTP 409: {"error":"navigation is off","nav":false}
+

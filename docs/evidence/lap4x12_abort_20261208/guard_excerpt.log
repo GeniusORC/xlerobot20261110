@@ -1,0 +1,11 @@
+--- first latch burst start (15:38:21) ---
+[INFO] [1796715549.600799551] [xlerobot_front_guard]: front guard: clear again (0.78 m)
+[ERROR] [1796715561.318026029] [xlerobot_front_guard]: front guard: obstacle at 0.50 m, stopping the base
+[ERROR] [1796715562.384412338] [xlerobot_front_guard]: front guard: obstacle at 0.53 m, stopping the base
+--- ...46 s of 0.56-0.58 m omitted... ---
+[INFO] [1796715549.600799551] [xlerobot_front_guard]: front guard: clear again (0.78 m)
+--- second latch burst (15:39:21+, frozen at 0.581 m) ---
+[ERROR] [1796715561.318026029] [xlerobot_front_guard]: front guard: obstacle at 0.50 m, stopping the base
+[ERROR] [1796715562.384412338] [xlerobot_front_guard]: front guard: obstacle at 0.53 m, stopping the base
+[ERROR] [1796715563.400712543] [xlerobot_front_guard]: front guard: obstacle at 0.58 m, stopping the base
+[ERROR] [1796715564.426505611] [xlerobot_front_guard]: front guard: obstacle at 0.58 m, stopping the base
