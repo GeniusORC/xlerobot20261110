@@ -1,0 +1,23 @@
+{
+  "path": "/home/adminchen/.ros/xlerobot_nav_abort_lap25x065_20261208.db",
+  "size_bytes": 55668736,
+  "integrity": "ok",
+  "tables": {
+    "Node": 117,
+    "Data": 117,
+    "Link": 334,
+    "Word": 33150,
+    "Feature": 92220,
+    "GlobalDescriptor": 0,
+    "Info": 2,
+    "Statistics": 1888,
+    "Admin": 1
+  },
+  "first_node_stamp": 1796717986.5018935,
+  "last_node_stamp": 1796719423.8767526,
+  "links_by_type": {
+    "0": 232,
+    "1": 74,
+    "2": 28
+  }
+}

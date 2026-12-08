@@ -1,0 +1,14 @@
+2026-12-08 16:22:14,443 robot_api INFO nav.on head_pan=0 head_tilt=-63.6 moved=true
+2026-12-08 16:24:17,799 robot_api INFO nav.off
+2026-12-08 16:25:57,082 robot_api WARN hardware.state from=ok to=stop min_v=11.9 max_temp=66 reason="舵机过热 66 °C"
+2026-12-08 16:25:59,082 robot_api INFO hardware.state from=stop to=ok min_v=11.9 max_temp=41 reason=-
+2026-12-08 16:27:43,466 robot_api INFO hardware.state from=ok to=slow min_v=10.9 max_temp=41 reason="电压偏低 10.9 V"
+2026-12-08 16:27:45,477 robot_api INFO hardware.state from=slow to=ok min_v=11.9 max_temp=41 reason=-
+2026-12-08 16:31:58,417 robot_api WARN hardware.state from=ok to=stop min_v=11.9 max_temp=66 reason="舵机过热 66 °C"
+2026-12-08 16:32:00,424 robot_api INFO hardware.state from=stop to=ok min_v=11.9 max_temp=42 reason=-
+2026-12-08 16:33:32,744 robot_api INFO hardware.state from=ok to=slow min_v=11.9 max_temp=63 reason="舵机温度偏高 63 °C"
+2026-12-08 16:33:34,750 robot_api INFO hardware.state from=slow to=ok min_v=11.9 max_temp=41 reason=-
+2026-12-08 16:40:55,777 robot_api INFO nav.on head_pan=0 head_tilt=-63.6 moved=true
+2026-12-08 16:43:42,904 robot_api WARN hardware.state from=ok to=stop min_v=11.9 max_temp=80 reason="舵机过热 80 °C"
+2026-12-08 16:43:42,905 robot_api WARN motion.stop reason=hardware detail="舵机过热 80 °C"
+2026-12-08 16:43:44,910 robot_api INFO hardware.state from=stop to=ok min_v=11.9 max_temp=41 reason=-
