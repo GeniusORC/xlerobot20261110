@@ -1,0 +1,27 @@
+[INFO] [1796726737.740930031] [xlerobot_front_guard]: front guard: 0.60 m stop / 1.00 m wide corridor on /camera/camera/depth/color/points
+[ERROR] [1796726799.256202200] [xlerobot_front_guard]: front guard: obstacle at 0.45 m, stopping the base
+[INFO] [1796726799.824748576] [xlerobot_front_guard]: front guard: clear again (0.75 m)
+[ERROR] [1796726816.015151660] [xlerobot_front_guard]: front guard: obstacle at 0.32 m, stopping the base
+[INFO] [1796726817.294902744] [xlerobot_front_guard]: front guard: clear again (0.81 m)
+[ERROR] [1796726831.308882483] [xlerobot_front_guard]: front guard: obstacle at 0.55 m, stopping the base
+[ERROR] [1796726832.322441749] [xlerobot_front_guard]: front guard: obstacle at 0.34 m, stopping the base
+[ERROR] [1796726833.425265603] [xlerobot_front_guard]: front guard: obstacle at 0.43 m, stopping the base
+[ERROR] [1796726834.442121929] [xlerobot_front_guard]: front guard: obstacle at 0.42 m, stopping the base
+[ERROR] [1796726835.551115020] [xlerobot_front_guard]: front guard: obstacle at 0.40 m, stopping the base
+[ERROR] [1796726836.623489381] [xlerobot_front_guard]: front guard: obstacle at 0.39 m, stopping the base
+[ERROR] [1796726837.730252454] [xlerobot_front_guard]: front guard: obstacle at 0.36 m, stopping the base
+[ERROR] [1796726839.563666970] [xlerobot_front_guard]: front guard: obstacle at 0.51 m, stopping the base
+[ERROR] [1796726840.635175107] [xlerobot_front_guard]: front guard: obstacle at 0.43 m, stopping the base
+[ERROR] [1796726841.658110654] [xlerobot_front_guard]: front guard: obstacle at 0.58 m, stopping the base
+[INFO] [1796726842.183554381] [xlerobot_front_guard]: front guard: clear again (0.87 m)
+[ERROR] [1796726877.723943515] [xlerobot_front_guard]: front guard: obstacle at 0.48 m, stopping the base
+[INFO] [1796726878.109969046] [xlerobot_front_guard]: front guard: clear again (1.02 m)
+[ERROR] [1796726880.850015567] [xlerobot_front_guard]: front guard: obstacle at 0.54 m, stopping the base
+[INFO] [1796726881.174384123] [xlerobot_front_guard]: front guard: clear again (0.81 m)
+[ERROR] [1796726961.524193618] [xlerobot_front_guard]: front guard: obstacle at 0.42 m, stopping the base
+[ERROR] [1796726962.653039123] [xlerobot_front_guard]: front guard: obstacle at 0.42 m, stopping the base
+[INFO] [1796726965.794500208] [xlerobot_front_guard]: front guard: clear again (2.49 m)
+[ERROR] [1796727113.298307244] [xlerobot_front_guard]: front guard: obstacle at 0.51 m, stopping the base
+[INFO] [1796727113.529232753] [xlerobot_front_guard]: front guard: clear again (0.84 m)
+[ERROR] [1796727123.802201014] [xlerobot_front_guard]: front guard: obstacle at 0.30 m, stopping the base
+[INFO] [1796728600.632590463] [xlerobot_front_guard]: front guard: clear again (2.30 m)

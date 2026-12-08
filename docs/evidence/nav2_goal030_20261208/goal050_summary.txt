@@ -1,0 +1,24 @@
+Nav2 0.5 m forward goal — 2026-12-08 (second ground motion; exposes heading drift)
+
+Goal (map frame)      : x=0.7634 y=-0.0835 yaw=-0.1861 rad (0.5 m ahead of (0.272,0.009))
+Pre-motion map pose   : x=0.272 y=0.009 yaw=-10.662 deg
+Post-motion map pose  : x=0.715 y=-0.057 yaw=-22.647 deg
+Displacement (map)    : dx=0.443 dy=-0.067  |d|=0.448 m   (target 0.5, within xy_goal_tolerance 0.08)
+Heading change        : -10.662 -> -22.647 deg = -11.99 deg  <- NOT a straight line
+Odom (wheel) pose     : x=0.6898 y=0.0015 yaw=-14.35 deg (quat z=-0.1249,w=0.9922)
+                        TF check: odom_yaw(-14.35) + map->odom correction(-8.298) = map_yaw(-22.65) -> consistent
+Result                : SUCCEEDED elapsed=6.1 s
+Open question         : why 11.99 deg left-turn drift on a nominally straight 0.5 m goal?
+                        (0.3 m goal earlier drifted only -2.36 deg in 0.241 m -> -9.8 deg/m;
+                         0.5 m goal -11.99 deg in 0.448 m -> -26.8 deg/m; NOT a linear rate)
+Static costmap probe  : forward ray from post-motion pose (-22.65 deg): cost 0 at <=0.8 m,
+                        cost 53/74/70/51 at 1.0-1.6 m (obstacle ~1 m ahead);
+                        the original pre-motion line (-10.66 deg from (0.272,0.009)) was cost 0
+                        all the way to 1.2 m (clean) -> the drift turned INTO an obstacle, not away
+Guard (front)         : min_z=1.11 m latched=false after motion (obstacle ~1.1 m ahead, outside 0.6 m stop band)
+RTAB localization note: map->odom correction frozen at (0.032,0.041,-8.298) across both motions;
+                        localization mode may NOT be doing active visual correction (map pose = odom + static offset)
+
+Next verification plan : repeat a straight goal with imu_heading recording from t=0 to distinguish
+                         physical turn (IMU agrees) vs odometry/RTAB heading drift (IMU disagrees);
+                         also check RPP rotate_to_heading_min_angle=0.4 rad behaviour at goal yaw.
