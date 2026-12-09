@@ -1,0 +1,61 @@
+Nav2 goal-stability validation — 2026-12-09
+
+Scope
+- no closed-loop / no room return
+- lap4 snapshot restored as live map: 134 nodes / 50 closures, integrity ok
+- localization:=true, allow_unknown:=false
+- wheelbase_m=0.543 live in robot_api /status and /base/odom
+- bridge: 0.10 m/s, 17 deg/s; guard: 0.60 m
+
+Preconditions
+- bus_health: 16/16 answered, ~12 V
+- robot status: connected=true, nav=true, follow=false, x_vel=theta_vel=0
+- TF map->odom->base_link present; D455 cloud ~29 Hz
+- IMU static baseline: 0.09 deg over 10 s
+
+Goal 0.30 m relative (before RPP change)
+- current pose (0.033, 0.040, -8.298 deg)
+- resolved absolute map goal (0.330, -0.003, -0.145 rad)
+- result SUCCEEDED, 4.2 s
+- post pose (0.272, 0.009, -10.672 deg): displacement 0.241 m, yaw -2.37 deg
+- IMU: 0.487 -> -2.07 deg (consistent with map/odom)
+
+Goal 0.50 m relative (before RPP change)
+- current pose (0.272, 0.009, -10.672 deg)
+- resolved absolute map goal (0.763, -0.084, -0.186 rad)
+- result SUCCEEDED, 13.7 s
+- post pose (0.715, -0.059, -18.875 deg): displacement 0.448 m, yaw -8.20 deg
+- IMU: -1.699 -> -9.514 deg (real physical turn, not odom drift)
+- static costmap probe: old heading line clean to 1.2 m; new heading line has cost 53/74/70/51 at 1.0-1.6 m
+- conclusion: unrequested turn reproduced; conditional RPP change authorized by plan
+
+Conditional RPP change
+- scripts/nav/config/nav2_params.yaml: use_rotate_to_heading false, rotate_to_heading_min_angle 1.2
+- scripts/nav/validate_nav2_config.py: rejects use_rotate_to_heading=true
+- experiments/test_harness.py: negative case added; check.sh ALL PASS; 612 ok / 0 not ok
+- Nav2 restarted and all lifecycle nodes active
+
+Goal 0.30 m relative (after RPP change)
+- current pose (0.715, -0.059, -18.875 deg)
+- resolved absolute map goal (0.999, -0.156, -0.329 rad)
+- result SUCCEEDED, 4.2 s
+- post pose (0.946, -0.136, -20.057 deg): displacement 0.241 m, yaw -1.18 deg
+- IMU: -4.027 -> -4.759 deg (-0.73 deg)
+- conclusion: rotate-to-heading disabling reduced the short-goal turn from -2.37 deg / -8.20 deg to about -1 deg
+
+Goal 0.50 m relative (after RPP change)
+- current pose (0.946, -0.136, -20.057 deg)
+- resolved absolute map goal (1.416, -0.308, -0.350 rad)
+- result CANCELED after 60 s
+- Nav2 log: "RegulatedPurePursuitController detected collision ahead!", "Controller patience exceeded", recovery spin, "Goal canceled"
+- post pose (1.150, -0.493, -144.553 deg): huge unrequested ~124 deg rotation
+- IMU: -3.996 -> 232.632 deg (wrapped, consistent with the physical rotation)
+- guard: latched at 0.525 m (< 0.60 m stop), nav off, x_vel=theta_vel=0
+- final odom pose (1.183, -0.366, -136.244 deg)
+- conclusion: the second 0.5 m goal drove into a static-map obstacle at ~1.0-1.6 m ahead; RPP aborted and recovery spun the robot. Not safe to continue to 1.0 m.
+
+Final state
+- goal stability NOT fully passed: 0.3 m relative is stable; 0.5 m relative fails when aimed into the static obstacle zone.
+- 1.0 m relative goal was NOT sent.
+- no collision; guard correctly latched and cut motion; robot stopped with zero velocity.
+- remaining work requires choosing a genuinely free corridor / refreshing the stale static map before repeating 0.5 m and 1.0 m goals.

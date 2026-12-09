@@ -1,0 +1,6 @@
+[INFO] [1796798593.328480077] [xlerobot_cmd_vel_bridge]: bridging /cmd_vel -> http://127.0.0.1:8090/nav/velocity at 10 Hz (max 0.10 m/s, 17 deg/s)
+[ERROR] [1796799197.510728452] [xlerobot_cmd_vel_bridge]: robot_api refused /nav/velocity (409: navigation is off); refusal 1/3
+[ERROR] [1796799202.510221006] [xlerobot_cmd_vel_bridge]: robot_api refused /nav/velocity (409: navigation is off); refusal 2/3
+[ERROR] [1796799207.609573493] [xlerobot_cmd_vel_bridge]: robot_api refused /nav/velocity (409: navigation is off); refusal 2/3
+[ERROR] [1796799212.011834570] [xlerobot_cmd_vel_bridge]: navigation was revoked or the robot faulted; stopping bridge
+[INFO] [1796799212.028108779] [xlerobot_cmd_vel_bridge]: navigation mode off

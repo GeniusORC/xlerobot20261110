@@ -38,6 +38,12 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from tf2_ros import TransformBroadcaster
 
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config_loader import CFG
+from nav_math import wheelbase_mismatch
 from wheel_odom_math import delta_allowance, integrate_pose, unwrap_delta
 
 # A sample can hide at most this many raw counts per second: robot_api caps a
@@ -97,7 +103,13 @@ class WheelOdom(Node):
         left = int(sample.get("left", 0))
         right = int(sample.get("right", 0))
         radius = float(sample.get("wheel_radius_m", 0.0635))
-        wheelbase = float(sample.get("wheelbase_m", 0.414))
+        configured_wheelbase = float(CFG["robot"]["wheelbase_m"])
+        reported = sample.get("wheelbase_m")
+        if reported is not None:
+            problem = wheelbase_mismatch(float(reported), configured_wheelbase)
+            if problem:
+                self.log_throttled(problem + " (ignoring reported geometry)")
+        wheelbase = configured_wheelbase if reported is None else float(reported)
         if self.args.wheelbase > 0.0:
             # Effective track, now also the config.yaml / robot_api command-side
             # value (0.543).  2026-12-07 depth-registration calibration: a
@@ -211,8 +223,8 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout", type=float, default=0.4,
                     help="HTTP timeout in seconds (default 0.4)")
     ap.add_argument("--wheelbase", type=float, default=0.0,
-                    help="override the effective track (m); 0 = use the "
-                         "value robot_api reports")
+                    help="override the effective track (m); 0 = use "
+                         "config.yaml (warn if robot_api reports stale)")
     args = ap.parse_args(argv)
 
     if args.rate <= 0:

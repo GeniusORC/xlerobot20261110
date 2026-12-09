@@ -319,8 +319,24 @@ Ctrl-C 会 `cancelTask()` 而不是把目标留在半路；超时（默认 60 s�
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-python3 scripts/nav/send_goal.py --x 0.3      # 先架空，再落地
+python3 scripts/nav/send_goal.py --x 0.3      # 绝对 map 坐标，先架空，再落地
 ```
+
+**绝对目标 vs 相对目标（2026-12-09）**：`--x/--y/--yaw` 始终是 **map 绝对坐标系**，
+不是“再前进多少米”。现场反复重发同一个绝对目标会让机器人走回旧点，表现为
+“越走越回来”。为避免误用，脚本新增相对目标入口：
+
+```bash
+python3 scripts/nav/send_goal.py --forward-m 0.3
+python3 scripts/nav/send_goal.py --forward-m 0.5 --turn-deg 0
+python3 scripts/nav/send_goal.py --left-m 0.2
+```
+
+相对目标从当前 `map→base_link` 位姿计算，脚本会同时打印：
+`current pose`、`relative forward/left/turn` 与 `resolved map goal`。
+绝对参数和相对参数不能混用；相对目标要求 `--frame map`。预检还会比对
+`robot_api /status` 与 `/base/odom` 的 `wheelbase_m` 与 `config.yaml`，
+不一致就拒绝发目标并提示重启 `robot_api`。
 
 ### 原地转 / 可视化（2026-12-06）
 

@@ -84,7 +84,20 @@ RTAB-Map **拒绝全部假回环**（平移 ~0.9 m / 航向 ~141°，24–37× 3
 wheel_odom/validate 注释同步；test_harness 新增 2 断言。离线门禁 ALL PASS、回归 601 ok（599+2）。
 **待现场**：demo_manager 监管的 robot_api 重启使其命令侧生效（当前 pid 仍为旧 0.414），
 再复测原地 +90° 应转满 ~90°。证据 `docs/evidence/nav2_goal030_20261208/straight030_summary.txt`。
-**3×3 m 闭环仍未测**；
+**2026-12-09（Nav2 目标稳定性收尾，未完全通过）**：代码侧新增相对目标 CLI
+（`send_goal.py --forward-m/--left-m/--turn-deg`）、陈旧 `robot_api` 轮距预检、
+轮距/相机高度单一真源与 612 项离线回归；`robot_api` 重启后 `/status` 与
+`/base/odom` 均为 `wheelbase_m=0.543`，总线恢复 16/16、约 12 V。lap4 快照
+恢复为活库并以 `localization:=true` 起栈。**0.30 m 相对目标连续两次 SUCCEEDED**：
+首次位移 0.241 m / −2.37°，禁用 RPP `use_rotate_to_heading` 后位移 0.241 m /
+−1.18°，IMU 静态 10 s 漂移仅 0.09°。**0.50 m 相对目标未通过**：首次虽
+SUCCEEDED，但航向实测 −8.20°（IMU −7.82°，非 odom 漂移）；条件性禁用
+`use_rotate_to_heading` 后第二次 0.50 m 目标进入静态地图障碍区，RPP 报
+“collision ahead”并触发恢复旋转，最终 CANCELED、航向约 −124°、护栏在
+0.525 m latch、底盘零速。**1.0 m 目标未下发**。结论：相对目标语义已修好，
+0.3 m 短目标稳定；0.5 m/1.0 m 仍需选净空走廊或刷新旧静态地图后复测。
+证据 `docs/evidence/nav2_finish_20261208/`。
+**3×3 m 闭环仍未测（本轮范围外）**；
 舵机总线 2026-12-06 与 2026-12-07 现场各恢复一次（16/16、约 12 V，右轮接插件曾松动）；
 **真机 3D 对比验证（P6）、导航 3×3 m 闭环、独立硬件急停、PEAR 执行阶段（Phase B）
 仍被“需要人在机器人旁 / 需改线”阻塞**；对外不宣称医疗能力。

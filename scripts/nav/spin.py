@@ -53,17 +53,21 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from config_loader import CFG
 
 API = "http://127.0.0.1:8090"
 MAX_RATE_DEG_S = 17.0      # matches cmd_vel_bridge --max-angular default
 MAX_ABS_DEG = 180.0        # one command should never ask for a full spin
-WHEEL_RADIUS_M = 0.0635    # config.yaml robot.wheel_radius_m
+WHEEL_RADIUS_M = float(CFG["robot"]["wheel_radius_m"])
 # Effective track shared by command conversion and wheel odometry
 # (config.yaml robot.wheelbase_m).  Using the 0.543 effective value on the
 # command side makes a commanded body rate equal the actual body rate; using
 # geometry 0.414 leaves every open-loop turn ~24 % short (the 2026-12-08
 # +90 command turned only +44.4 deg, exactly 0.414/0.543 * 90).
-WHEELBASE_M = 0.543
+WHEELBASE_M = float(CFG["robot"]["wheelbase_m"])
 STEPS_PER_REV = 4096
 
 

@@ -196,8 +196,9 @@ def main(argv=None) -> int:
                     help="HTTP send rate in Hz (default 10)")
     ap.add_argument("--max-linear", type=float, default=0.25,
                     help="m/s, must stay below the 0.29 m/s wheel cap")
-    ap.add_argument("--max-angular", type=float, default=20.0,
-                    help="deg/s")
+    ap.add_argument("--max-angular", type=float, default=17.0,
+                    help="deg/s (default 17.0 ~= RPP's 0.3 rad/s; the "
+                         "robot_api envelope allows up to 20.0)")
     ap.add_argument("--cmd-timeout", type=float, default=0.5,
                     help="seconds without /cmd_vel before sending zero")
     ap.add_argument("--invert-angular", action="store_true",

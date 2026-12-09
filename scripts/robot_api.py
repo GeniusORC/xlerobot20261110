@@ -852,6 +852,10 @@ def status():
     # status page cannot tell "nav is on" from "nav is on but nothing drives".
     out["nav_client"] = (time.time() - NAV["seen"]) < 3.0
     out["nav_head"] = {"pan": NAV_PAN, "tilt": NAV_TILT}
+    # Config value as read at process start.  Nav2 clients compare this with
+    # /base/odom and config.yaml before sending a goal; a mismatch means this
+    # process is stale and must be restarted.
+    out["wheelbase_m"] = float(CFG["robot"]["wheelbase_m"])
     with HARDWARE_LOCK:
         out["hardware"] = dict(HARDWARE)
     return jsonify(out)

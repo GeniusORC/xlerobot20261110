@@ -2250,13 +2250,67 @@ def test_nav_math():
     good.append(check("nav not stale", nm.is_stale(100.0, 100.4), False))
     good.append(check("nav stale", nm.is_stale(100.0, 100.6), True))
 
+    # Relative goals: convert a body-frame offset from the CURRENT map pose
+    # into an absolute map target.  This is what stops "越走越回来".
+    good.append(check("relative goal identity",
+                      nm.relative_goal_from_pose(1.0, 2.0, 0.0),
+                      (1.0, 2.0, 0.0)))
+    good.append(check("relative goal forward",
+                      nm.relative_goal_from_pose(0.0, 0.0, 0.0,
+                                                forward_m=0.3),
+                      (0.3, 0.0, 0.0)))
+    fwd, left, yaw = nm.relative_goal_from_pose(
+        0.0, 0.0, 0.0, forward_m=0.0, left_m=0.3)
+    good.append(check("relative goal left", (round(fwd, 3), round(left, 3),
+                                            round(yaw, 3)),
+                      (0.0, 0.3, 0.0)))
+    gx, gy, gyaw = nm.relative_goal_from_pose(
+        1.0, 2.0, math.pi / 2.0, forward_m=0.3)
+    good.append(check("relative goal rotates with heading",
+                      (round(gx, 3), round(gy, 3), round(gyaw, 3)),
+                      (1.0, 2.3, round(math.pi / 2.0, 3))))
+    good.append(check("relative goal yaw wraps",
+                      round(nm.relative_goal_from_pose(
+                          0.0, 0.0, 3.0, turn_deg=30.0)[2], 3),
+                      round(3.0 + math.radians(30.0) - 2 * math.pi, 3)))
+    raised = False
+    try:
+        nm.relative_goal_from_pose(0.0, 0.0, 0.0, forward_m=float("nan"))
+    except ValueError:
+        raised = True
+    good.append(check("relative goal rejects NaN", raised, True))
+
+    configured_wheelbase = float(CFG["robot"]["wheelbase_m"])
+    good.append(check("wheelbase mismatch detects stale api",
+                      bool(nm.wheelbase_mismatch(0.414, configured_wheelbase)),
+                      True))
+    good.append(check("wheelbase match is silent",
+                      nm.wheelbase_mismatch(configured_wheelbase,
+                                            configured_wheelbase), None))
+
+    # Guard latch release: an empty corridor is free space only when the cloud
+    # itself is healthy (2026-12-09: a latched guard never released even though
+    # the corridor was empty and the frame had 3.3 M valid points).
+    good.append(check("guard empty corridor from healthy cloud is clear",
+                      nm.guard_clearance(None, 3_300_000, 0.60, 2.5)[0], True))
+    good.append(check("guard empty corridor from dead cloud stays latched",
+                      nm.guard_clearance(None, 10, 0.60, 2.5)[0], False))
+    good.append(check("guard far point is clear",
+                      nm.guard_clearance(1.20, 100_000, 0.60, 2.5)[0], True))
+    good.append(check("guard near point blocks",
+                      nm.guard_clearance(0.45, 100_000, 0.60, 2.5)[0], False))
+
     nav = CFG.get("navigation") or {}
     good.append(check("nav config present", bool(nav), True))
     good.append(check("nav head pan", float(nav.get("head_pan", -1)), 0.0))
     good.append(check("nav speed below wheel cap",
                       0 < float(nav.get("max_linear_m_s", 1)) <= 0.29, True))
     good.append(check("nav camera height",
-                      float(nav.get("camera_z_m", 0)), 1.05))
+                      float(nav.get("camera_z_m", 0)), 1.09))
+    # head_track and odom.launch must agree with navigation.camera_z_m.
+    good.append(check("head camera height matches navigation",
+                      float(CFG["robot"].get("head_camera_height_m", 0)),
+                      float(nav.get("camera_z_m", 0))))
     return all(good)
 
 
@@ -2394,6 +2448,13 @@ def test_nav2_params():
                       any("desired_linear_vel" in p for p in
                           module.validate_doc(fast, CFG)), True))
 
+    rotating = copy.deepcopy(doc)
+    rotating["controller_server"]["ros__parameters"]["FollowPath"][
+        "use_rotate_to_heading"] = True
+    good.append(check("nav2 rejects rotate-to-heading",
+                      any("use_rotate_to_heading" in p for p in
+                          module.validate_doc(rotating, CFG)), True))
+
     no_monitor = copy.deepcopy(doc)
     no_monitor["lifecycle_manager"]["ros__parameters"][
         "node_names"].remove("collision_monitor")
@@ -2505,8 +2566,20 @@ def test_nav2_params():
                       "base_counts()" in spin_src and
                       "accum_deg" in spin_src and
                       "turn_step_deg" in spin_src, True))
-    good.append(check("spin tool uses the effective 0.543 m track",
-                      "WHEELBASE_M = 0.543" in spin_src, True))
+    # Import the module instead of grepping its source: the value must match
+    # config.yaml, and a future edit to the config must not silently pass or
+    # fail a literal-string check.
+    import importlib.util
+    spin_spec = importlib.util.spec_from_file_location(
+        "nav_spin_for_test", ROOT / "scripts" / "nav" / "spin.py")
+    spin_module = importlib.util.module_from_spec(spin_spec)
+    spin_spec.loader.exec_module(spin_module)
+    good.append(check("spin tool uses config wheelbase",
+                      spin_module.WHEELBASE_M,
+                      float(CFG["robot"]["wheelbase_m"])))
+    good.append(check("spin tool uses config wheel radius",
+                      spin_module.WHEEL_RADIUS_M,
+                      float(CFG["robot"]["wheel_radius_m"])))
     return all(good)
 
 

@@ -1,0 +1,82 @@
+1.0 m goal runaway — root cause and fix (2026-12-09)
+
+Reproduction (read-only recorder, 60 s goal, 885 samples)
+- goal (0.426, 0.372) yaw -167.9 deg, xy_goal_tolerance 0.08, yaw_goal_tolerance 0.15 rad
+- min distance to goal: 0.002 m  (the base reached the goal almost exactly)
+- samples inside xy tolerance: 74
+- samples inside BOTH xy and yaw tolerance: 0   <-- the blocker
+- timeline near the goal:
+    t=35s dist=0.090 yaw_err=+27.5 deg plan_len=0.06 m (2 poses) path_rel=-173.3 deg
+    t=40s dist=0.420 yaw_err=+46.2 deg path_rel=+166.6 deg
+    t=45s dist=0.797 yaw_err=+115.7 deg cmd_wz=+0.64 rad/s
+- no "detected collision ahead", no "Failed to make progress", no "Running spin",
+  no planner failure; the controller re-planned about once per second for 60 s
+
+Root cause
+- NOT RPP geometry, NOT a map/odometry error.
+- The goal checker demanded |yaw error| < 0.15 rad (8.6 deg).  The base arrived with a
+  real heading drift (IMU confirmed the turns are physical), so the yaw test never
+  passed.  Near the goal the global path degenerates to 2 poses / 0.06 m whose
+  direction points about 173 deg behind the robot; RPP follows that degenerate
+  segment, arcs hard (cmd_wz up to 0.64 rad/s, clamped to 17 deg/s by the bridge),
+  the heading error grows, and the loop never terminates until the goal times out.
+- use_rotate_to_heading: false makes it worse: RPP cannot cleanly rotate in place to
+  the goal heading, it can only arc.
+
+Fix applied
+- scripts/nav/config/nav2_params.yaml: yaw_goal_tolerance 0.15 -> 0.35 rad (20 deg)
+  with the evidence in a comment.  xy_goal_tolerance stays 0.08.
+- Rationale: position accuracy is already excellent (2 mm); precise heading is a
+  deliberate spin.py job in this project, not a Nav2 goal duty.
+- offline gate after the change: 616 ok / 0 not ok, nav2 params validator clean
+
+Verification (same goal, recorder attached, 428 samples)
+- result SUCCEEDED elapsed 11.8 s
+- displacement 0.949 m, heading change -16.6 deg
+- min distance to goal 0.051 m
+- samples inside xy tolerance: 99 ; of those inside yaw tolerance: 99  (was 0)
+- max |cmd_wz| 0.191 rad/s (was 0.64), max |cmd_x| 0.200 m/s
+- guard min_z 2.5 m, never latched; robot stopped at zero velocity
+
+Residual issue (not fixed here)
+- heading drift still grows with distance: +1.9 deg @0.3 m, +4.6 deg @0.5 m,
+  -16.6 deg @1.0 m.  The goal is now accepted, but the base does not drive a
+  straight line over 1 m.  Candidates: wheel/command-side asymmetry, caster drag,
+  or RPP lookahead 0.25 m on longer paths.  Use spin.py to correct heading, or
+  split long moves into <= 0.5 m legs.
+
+Evidence files
+- repro_100.csv            (before fix, 885 samples)
+- repro_100_goal.log       (before fix, CANCELED 60 s)
+- repro_100_yaw035.csv     (after fix, 428 samples)
+- repro_100_yaw035_goal.log(after fix, SUCCEEDED 11.8 s)
+- nav2_yaw035.log          (Nav2 log with the new tolerance)
+
+Follow-up: where does the heading drift come from? (2026-12-09)
+
+Decisive control experiment — pure straight leg, NO Nav2
+- lap_map drive(): x=0.05 m/s, theta=0, 1.0 m
+- map pose (1.531, 0.818, -22.463 deg) -> (2.451, 0.407, -22.918 deg)
+- displacement 1.008 m, heading change -0.46 deg (odom +0.35 deg)
+- guard 2.478 m, never latched
+=> the base itself is straight: about 0.5 deg per metre.
+   Command-side asymmetry, wheel mismatch and caster drag are ruled out.
+
+Nav2 1.0 m goal for comparison
+- xy_goal_tolerance 0.08: SUCCEEDED 11.8 s, 0.949 m, heading -16.6 deg
+- xy_goal_tolerance 0.15: SUCCEEDED 15.3 s, 0.894 m, heading -13.7 deg
+=> relaxing the xy tolerance only trims the drift (16.6 -> 13.7 deg), so the
+   degenerate end segment is a partial contributor, not the main one.
+=> the drift is produced by RPP path following / the costmaps, not by the base.
+
+Open hypothesis (not yet verified)
+- phantom obstacles in the local voxel costmap built from the live D455 cloud
+  would make RPP steer around nothing; two attempts to read
+  /local_costmap/costmap_raw and /global_costmap/costmap_raw received no data
+  (publisher is TRANSIENT_LOCAL, subscription did not match), so this is still open.
+- other candidates: RPP lookahead_dist 0.25 m on a 1 m path, jagged NavFn path.
+
+Practical mitigation available today
+- for straight moves use lap_map-style direct /nav/velocity legs (0.5 deg/m)
+- keep Nav2 for planning around obstacles, not for centimetre-accurate straight legs
+- spin.py corrects heading

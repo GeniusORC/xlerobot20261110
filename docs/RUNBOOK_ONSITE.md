@@ -196,6 +196,31 @@ grep -E "person.found|person.lost" data/logs/head_track.log
 
 ---
 
+## 1c. Nav2 目标稳定性（2026-12-09）
+
+在 lap4 快照地图上用 `localization:=true` 起栈，确认 `wheelbase_m=0.543`、
+总线 16/16、护栏 0.60 m 在线、人在车旁后，使用**相对目标**连续发点：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+python3 scripts/nav/send_goal.py --forward-m 0.3
+python3 scripts/nav/send_goal.py --forward-m 0.5
+python3 scripts/nav/send_goal.py --forward-m 1.0
+```
+
+不要用旧的 `send_goal.py --x 0.3` 作为“再前进 0.3 m”：`--x` 是 map 绝对坐标，
+重复发同一个点会让机器人走回旧目标。每发一个目标都要记录：
+当前 map pose、脚本打印的 `resolved map goal`、/odom、轮计数、IMU、护栏状态、
+Nav2 `result`。通过后标准：位移单调增加、不再回到旧点、航向漂移 < 约 2°、
+护栏不 latch、`x_vel/theta_vel` 归零。
+
+若 RPP 报 `detected collision ahead!` 并触发恢复旋转，先停止测试，检查静态地图
+障碍是否过期、当前目标是否落在障碍膨胀区；不要在护栏 latch 后强推。当前
+`nav2_params.yaml` 已禁用 `use_rotate_to_heading`，原地转必须用 `spin.py`。
+证据与未通过项见 `docs/evidence/nav2_finish_20261208/summary.txt`。
+
+---
+
 ## 2. P6：3D vs 2D 真机验证（核心待办）
 
 目标：证明**同一次行走**里，稠密 3D 指标与既有 2D 指标一致，且地面拟合稳定。

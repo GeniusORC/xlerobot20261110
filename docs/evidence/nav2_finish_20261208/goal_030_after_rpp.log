@@ -1,0 +1,8 @@
+[INFO] [1796799097.860625628] [xlerobot_goal_sender]: pre-flight robot_api envelope: ok
+[INFO] [1796799097.863145515] [xlerobot_goal_sender]: pre-flight map->odom->base_link TF: ok
+[INFO] [1796799097.865636335] [xlerobot_goal_sender]: pre-flight D455 point cloud: ok
+[INFO] [1796799097.867885732] [xlerobot_goal_sender]: current pose x=+0.715 y=-0.059 yaw=-0.329 rad; relative forward=+0.300 m left=+0.000 m turn=+0.0 deg
+[INFO] [1796799097.869206167] [xlerobot_goal_sender]: resolved map goal x=+0.999 y=-0.156 yaw=-0.329 rad
+[INFO] [1796799098.452536545] [xlerobot_goal_sender]: goal x=+1.00 y=-0.16 yaw=-0.33 rad in 'map'
+[INFO] [1796799098.455539751] [basic_navigator]: Navigating to goal: 0.9992396702670974 -0.1559671437297372...
+[INFO] [1796799102.613756809] [xlerobot_goal_sender]: result=SUCCEEDED elapsed=4.2s

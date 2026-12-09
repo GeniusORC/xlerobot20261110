@@ -1,0 +1,62 @@
+Nav2 goal-stability retest in the open corridor — 2026-12-09 (fresh map)
+
+Scope
+- acceptance = 0.3 / 0.5 / 1.0 m RELATIVE goals, monotonic forward, no return to an old point
+- fresh incremental map ~/.ros/xlerobot_nav_corridor2_20261209.db (117 nodes, 49 MB)
+- mapping built by: 30 deg dense scan (329.8 deg) + out-and-back 2.0 m (ds +4.023 m)
+- bridge 0.10 m/s / 17 deg/s, front_guard 0.60 m, robot_api wheelbase_m 0.543
+
+Preconditions verified
+- bus_health 16/16, ~12 V
+- Nav2 six lifecycle nodes active
+- bridge nav_client=true, nav=true, x_vel=theta_vel=0
+- guard min_z 2.5, latched=false
+- IMU recording from t=0 (imu_map.csv, 9163 samples)
+
+Config changes for this run
+- nav2_params.yaml use_rotate_to_heading: false, rotate_to_heading_min_angle: 1.2
+- nav2_params.yaml allow_unknown: true
+  reason: in open space the D455 rays (Grid/RangeMax 4.0) hit nothing, so the
+  cells ahead stay UNKNOWN (forward 0.2-1.5 m were all -1).  With false the
+  planner refuses every forward goal.  Safety is carried by the local voxel
+  costmap (live cloud), collision_monitor, front_guard 0.60 m and robot_api.
+- offline gate after the change: 616 ok / 0 not ok, nav2 params validator clean
+
+Results
+| goal | result | displacement | heading change | guard |
+|------|--------|-------------|----------------|-------|
+| 0.3 m forward | SUCCEEDED 4.2 s | 0.243 m | +1.89 deg | clear 2.5 m |
+| 0.5 m forward | SUCCEEDED 6.3 s | 0.441 m | +4.58 deg | clear 2.5 m |
+| 1.0 m forward | CANCELED 120 s | stopped 0.28 m short | about -183 deg | clear 2.5 m |
+
+IMU cross-check (independent of map and odom)
+- 0.3 m: 728.376 -> 730.362 deg  = +1.99 deg  (map +1.89 deg)
+- 0.5 m: 730.231 -> 734.561 deg  = +4.33 deg  (map +4.58 deg)
+- 1.0 m: 734.251 -> -531.443 deg (wrapped) = about -183 deg, same as map
+=> the heading changes are REAL physical turns, not odometry drift.
+
+1.0 m failure analysis
+- no "detected collision ahead", no "Failed to make progress", no "Running spin",
+  no planner failure in the whole goal window
+- controller logged "Passing new path to controller" about once per second for
+  the full 120 s and never reached the goal
+- robot ended 0.28 m short of the goal with yaw about 183 deg off
+- guard never latched; robot stopped at zero velocity after the cancel
+
+Interpretation
+- relative-goal semantics work: three consecutive goals advanced monotonically,
+  the robot never walked back to an old absolute point (this was the original
+  "越走越回来" complaint).
+- heading drift grows with distance: +1.9 deg @0.3 m, +4.6 deg @0.5 m,
+  runaway @1.0 m.  Consistent with a controller/odometry issue rather than a
+  map issue, because the same map gave clean 0.3/0.5 m runs.
+- the 1.0 m runaway has NO collision or recovery trigger, so it is a pure
+  path-following problem (candidate causes: RPP lookahead 0.25 m on a 1 m path,
+  goal yaw tolerance 0.15 rad with rotate-to-heading disabled, or the goal
+  leaving the 4x4 m local costmap window).  Not yet root-caused.
+
+Final state
+- connected=true, nav=true, follow=false, x_vel=0, theta_vel=0, wheelbase 0.543
+- guard min_z 2.5, latched=false
+- pose (1.404, 0.583) yaw -167.86 deg
+- no further goals sent

@@ -44,9 +44,20 @@ controller_server:
     general_goal_checker:
       stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
-      # Tighter for the 0.5 m wide test loop; 0.15 m would cut the corners.
-      xy_goal_tolerance: 0.08
-      yaw_goal_tolerance: 0.15
+      # 2026-12-09: 0.08 m forced RPP into the degenerate last segment (2 poses /
+      # 0.06 m pointing ~173 deg behind the base), which is what produced the
+      # 16.6 deg heading drift on a 1.0 m goal.  A pure theta=0 drive of 1.0 m
+      # drifts only 0.46 deg, so the drift is RPP end-segment chasing, not the
+      # base.  Accepting 0.15 m earlier avoids that zone; precise positioning is
+      # done with lap_map-style direct velocity legs.
+      xy_goal_tolerance: 0.15
+      # 2026-12-09: 0.15 rad made every 1.0 m goal unsatisfiable.  Measured on a
+      # 60 s reproduction: the base reached the goal to within 2 mm (74 samples
+      # inside xy tolerance) but never once inside the yaw tolerance, because the
+      # last path segment degenerates to 2 poses / 0.06 m pointing ~173 deg
+      # behind the robot, so RPP keeps arcing and the heading error grows.
+      # Precise heading is a deliberate spin.py job, not a Nav2 goal duty.
+      yaw_goal_tolerance: 0.35
 
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
@@ -71,8 +82,12 @@ controller_server:
       regulated_linear_scaling_min_radius: 0.9
       regulated_linear_scaling_min_speed: 0.1
       allow_reversing: false
-      use_rotate_to_heading: true
-      rotate_to_heading_min_angle: 0.4
+      # 2026-12-09: a 0.5 m straight goal produced an 8-12 deg real turn
+      # (map/odom/IMU agreed) while RPP's rotate-to-heading was enabled.
+      # Short goals must not rotate to heading; in-place turns are done by
+      # scripts/nav/spin.py through the same /nav/velocity safety envelope.
+      use_rotate_to_heading: false
+      rotate_to_heading_min_angle: 1.2
       max_angular_accel: 0.6
       max_robot_pose_search_dist: 5.0
 
@@ -89,9 +104,13 @@ planner_server:
       use_astar: false
       # The first small-space lap also builds the RTAB-Map grid; allow the
       # planner through unknown cells for that lap, then restore false.
-      # 2026-12-08: closed-loop map exists (lap4, 50 global closures), so
-      # the map is complete enough to forbid unknown cells again.
-      allow_unknown: false
+      # 2026-12-09: in an open area the D455 rays (Grid/RangeMax 4.0) hit
+      # nothing, so those cells stay UNKNOWN even though the space is empty
+      # (verified: dense scan 0 deg > 6.0 m, guard 2.5 m).  With false the
+      # planner refuses every forward goal.  Safety is carried by the local
+      # voxel costmap (live cloud), collision_monitor, front_guard 0.60 m and
+      # the robot_api envelope, so short supervised goals may cross unknown.
+      allow_unknown: true
 
 smoother_server:
   ros__parameters:

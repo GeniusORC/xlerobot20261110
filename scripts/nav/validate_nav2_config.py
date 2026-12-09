@@ -96,6 +96,13 @@ def validate_doc(doc, cfg: dict) -> list[str]:
             f"{max_angular_deg} deg/s envelope")
     if rpp.get("allow_reversing"):
         problems.append("allow_reversing must stay false for the indoor demo")
+    # A short straight goal must not invoke RPP's rotate-to-heading: field
+    # runs on 2026-12-08/09 showed an 8-12 deg unrequested physical turn.
+    # Deliberate in-place turns go through scripts/nav/spin.py instead.
+    if rpp.get("use_rotate_to_heading"):
+        problems.append(
+            "use_rotate_to_heading must be false for short-goal stability; "
+            "use spin.py for deliberate in-place turns")
 
     # Collision monitor topic chain.
     monitor = _ros_params("collision_monitor", doc)

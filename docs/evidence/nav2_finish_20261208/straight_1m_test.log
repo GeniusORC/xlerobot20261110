@@ -1,0 +1,5 @@
+pre counts left=2835 right=1095
+free-space ok; driving 1.0 m at 0.05 m/s with theta=0
+post counts left=924 right=3024
+dL=-1911 dR=+1929  -> ds=-0.187 m  dtheta=+0.19 deg
+lap_map ds=+0.999 m heading=+0.35 deg

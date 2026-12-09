@@ -23,6 +23,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from config_loader import CFG
+from nav_math import wheelbase_mismatch
 
 BASE = "http://127.0.0.1:8090"
 DEFAULT_STEPS = 4096
@@ -45,12 +51,16 @@ class Odom:
         sample = api("/base/odom")
         self.left, self.right = sample["left"], sample["right"]
         self.radius = float(sample.get("wheel_radius_m", 0.0635))
-        # robot_api now reports the effective 0.543 m track (config.yaml), the
-        # same value wheel odometry integrates with; 0.414 here is only a
-        # fallback for a robot_api that does not report (never trust a stale
-        # geometry figure to mask a dead bus).
-        self.wheelbase = float(wheelbase_override or
-                               sample.get("wheelbase_m", 0.414))
+        # config.yaml is the single source of truth.  A stale robot_api may
+        # still report 0.414; never silently integrate with that.
+        configured = float(CFG["robot"]["wheelbase_m"])
+        reported = sample.get("wheelbase_m")
+        if reported is not None:
+            problem = wheelbase_mismatch(float(reported), configured)
+            if problem:
+                print(f"WARNING: {problem} (using config.yaml value)",
+                      file=sys.stderr)
+        self.wheelbase = float(wheelbase_override or configured)
         self.steps = int(sample.get("steps_per_rev", DEFAULT_STEPS))
         self.wrap = self.steps // 2
         self.m_per_count = 2.0 * math.pi * self.radius / self.steps
@@ -174,8 +184,8 @@ def main():
     ap.add_argument("--clearance", type=float, default=0.35)
     ap.add_argument("--sensor-range", type=float, default=2.5)
     ap.add_argument("--wheelbase", type=float, default=0.0,
-                    help="effective track for the turn odometry; 0 = value "
-                         "from robot_api")
+                    help="effective track for the turn odometry; 0 = "
+                         "config.yaml (stale robot_api values are ignored)")
     ap.add_argument("--clockwise", action="store_true",
                     help="turn right at each corner instead of left")
     args = ap.parse_args()

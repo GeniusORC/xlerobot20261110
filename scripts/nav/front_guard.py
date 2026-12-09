@@ -36,6 +36,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 
+from nav_math import guard_clearance
+
 STATUS_PATH = "/tmp/xlerobot_front_guard.json"
 
 
@@ -71,18 +73,25 @@ class FrontGuard(Node):
         half = self.args.width / 2.0
         m = ((pts[:, 2] > 0.15) & (pts[:, 2] < self.args.range_m)
              & (np.abs(pts[:, 0]) < half) & (np.abs(pts[:, 1]) < 0.45))
-        if not m.any():
+        # An empty corridor is real free space only when the cloud itself is
+        # healthy; a dead/NaN depth stream must keep the latch (2026-12-09).
+        corridor_min = float(pts[m, 2].min()) if m.any() else None
+        clear, reason = guard_clearance(
+            corridor_min, pts.shape[0], self.args.stop_m, self.args.range_m)
+        if corridor_min is None:
             self.min_z = self.args.range_m
+        else:
+            self.min_z = corridor_min
+        if clear:
             self.hits = 0
-            return
-        d = float(pts[m, 2].min())
-        self.min_z = d
-        if d >= self.args.stop_m:
-            self.hits = 0
-            if self.latched and d > self.args.stop_m + 0.15:
+            if self.latched:
                 self.latched = False
-                self.get_logger().info("front guard: clear again (%.2f m)" % d)
+                self.get_logger().info("front guard: clear again (%s)" % reason)
             return
+        if corridor_min is None:
+            # Unknown, not empty: do not count hits, but keep the latch.
+            return
+        d = corridor_min
         self.hits += 1
         if self.hits < self.args.confirm:
             return

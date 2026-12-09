@@ -1,0 +1,10 @@
+[INFO] [1796799154.225249810] [xlerobot_goal_sender]: pre-flight robot_api envelope: ok
+[INFO] [1796799154.226968499] [xlerobot_goal_sender]: pre-flight map->odom->base_link TF: ok
+[INFO] [1796799154.229544063] [xlerobot_goal_sender]: pre-flight D455 point cloud: ok
+[INFO] [1796799154.230978638] [xlerobot_goal_sender]: current pose x=+0.946 y=-0.136 yaw=-0.350 rad; relative forward=+0.500 m left=+0.000 m turn=+0.0 deg
+[INFO] [1796799154.232158634] [xlerobot_goal_sender]: resolved map goal x=+1.416 y=-0.308 yaw=-0.350 rad
+[INFO] [1796799154.849733868] [xlerobot_goal_sender]: goal x=+1.42 y=-0.31 yaw=-0.35 rad in 'map'
+[INFO] [1796799154.853117729] [basic_navigator]: Navigating to goal: 1.4155146003915033 -0.3078498459143706...
+[ERROR] [1796799214.966660029] [xlerobot_goal_sender]: goal exceeded 60s; cancelling
+[INFO] [1796799214.969136641] [basic_navigator]: Canceling current task.
+[INFO] [1796799215.136749412] [xlerobot_goal_sender]: result=CANCELED elapsed=60.3s
