@@ -1134,6 +1134,21 @@ pgrep -af robot_api.py || echo 'ports free'
 `data/poses/home.json` is in git's `data/` exclusion; `home.raw.json` is a
 raw backup. The working file is clamped to the robot_api joint ranges.
 
+The head does **not** use `data/poses/home.json`: its home is the measured
+eye-level pose from `config.yaml` (`navigation.head_pan` / `head_tilt`,
+currently `0.0` / `92.2`). The 2026-12-11 re-measurement moved the head-tilt
+calibration range from `1688..3145` to `2638..4095` (backup:
+`~/.cache/huggingface/lerobot/calibration/robots/xlerobot_2wheels/xlerobot.json.bak-20261211-head-tilt`);
+raw `4038` now reads as normalized `92.176`. Using the pose at connect as head home latched a
+bad `tilt=-100` as "correct"; startup now ramps the head to the configured
+pose instead. `POST /head {"center": true}` and the launcher's
+`--reset-target zero` also use the eye-level pose; calibration midpoint `0`
+points at the table on this build. If `head_motor_2` is hot (the bus probe has
+seen 71 °C), pass `--no-head-drive` and let it cool before moving the head.
+A tilt reading of `-100` is outside the configured `[-98, 98]` hard limit and
+rapid reheating under command indicates a mechanical stall/limit; support the
+head and inspect the bracket/cable before trying again.
+
 Control map (official):
 
 | Input | Action |
@@ -1752,12 +1767,12 @@ and held it there — the "head camera is not good" symptom.
 `head_track.py` now bounds tracking to `REST_SPAN = 25` normalized units
 around the pose the process was **launched** in, and returns the tilt to that
 pose whenever no face is visible. Launch it with the head at eye level
-(`tilt ≈ -63.6` on this build):
+(`tilt ≈ 92.2` on this build after the 2026-12-11 recalibration):
 
 ```bash
 # with nothing else driving the head:
 curl -X POST localhost:8090/head -H 'Content-Type: application/json' \
-     -d '{"pan":0,"tilt":-63.6}'
+     -d '{"pan":0,"tilt":92.2}'
 .venv/bin/python scripts/head_track.py            # head only
 .venv/bin/python scripts/head_track.py --follow   # + base (turns the latch on)
 ```

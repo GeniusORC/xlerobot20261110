@@ -2873,11 +2873,22 @@ def test_teleop_home():
                          ("home offset", "joint_offset"),
                          ("no arm drive", "--no-arm-drive"),
                          ("stick-gated hold", "arm_input_active"),
-                         ("hold at start switch", "--hold-at-start")):
+                         ("hold at start switch", "--hold-at-start"),
+                         ("connect ping retry", "ping_with_retry"),
+                         ("no head drive", "--no-head-drive"),
+                         ("head home from config", "nav_cfg.get(\"head_tilt\""),
+                         ("head zero eye-level", "self.zero_pos = dict(self._teleop_home)")):
         good.append(check(f"teleop launcher {label}", token in launcher_src, True))
     good.append(check("teleop upstream zero snap intact",
                       "self.target_positions = self.zero_pos.copy()" in upstream_src,
                       True))
+    robot_api_src = (ROOT / "scripts" / "robot_api.py").read_text(encoding="utf-8")
+    good.append(check("robot_api center uses eye-level",
+                      "target_pan, target_tilt = NAV_PAN, NAV_TILT" in robot_api_src,
+                      True))
+    good.append(check("robot_api center ref is eye-level",
+                      'HEAD_REF["pan"], HEAD_REF["tilt"] = NAV_PAN, NAV_TILT'
+                      in robot_api_src, True))
     # The launcher's --go-home-at-start flag must default to True: this is what
     # makes both arms start from the same saved physical home pose.  Parse the
     # source offline; importing/calling main() would touch real Joy-Cons.

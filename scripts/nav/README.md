@@ -49,7 +49,8 @@ D455 装在 360° 头部上。现在 `odom → base_link` 来自轮式编码器�
 3. 强制释放头部租约（face / health / teleop 都不能再抢）；
 4. 把头部**同步** ramp 到固定位姿并锁住：
    - `navigation.head_pan`（默认 `0.0`，跟随律里的“正前方”）；
-   - `navigation.head_tilt`（默认 `-63.6`，已测的平视位姿；**需在真机确认**）；
+   - `navigation.head_tilt`（2026-12-11 重测平视位姿 `92.2`；旧值 `-63.6`
+     对应机械下限位，不再使用）；
 5. 在导航模式下，`POST /head` 一律返回 409，直到 `POST /nav {"on": false}`；
    `/follow`、`/velocity` 和非 stop 的 `/command` 也返回 409。
 
@@ -416,7 +417,7 @@ python3 scripts/nav/spin.py --deg 30
 
 | 值 | 现在 | 怎么测 |
 |---|---|---|
-| `navigation.head_tilt` | `-63.6`（平视） | 锁头后看画面：应能看到 0.5–3 m 前方地面与障碍 |
+| `navigation.head_tilt` | `92.2`（2026-12-11 重测平视） | 锁头后看画面：应能看到 0.5–3 m 前方地面与障碍 |
 | `camera_pitch_deg` | `0.0` | 锁头后用水平仪/标定板测相机俯仰；Stage 1 前必须填 |
 | `camera_z_m` | `1.09` | 卷尺量 D455 光心高度（2026-12-07 实测 1.090 m） |
 | `camera_y_m` / `x_m` | `0.0` | 光心相对底盘中心的前后/左右偏移 |

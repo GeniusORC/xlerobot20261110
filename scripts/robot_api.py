@@ -277,13 +277,18 @@ def _set_head(pan=None, tilt=None, dpan=None, dtilt=None, center=False):
     * Absolute ``pan``/``tilt`` are in the calibration frame (0 = midpoint)
       and clamped to a window around the reference pose.
     * ``dpan``/``dtilt`` are relative to the current position.
-    * ``center`` ramps smoothly back to 0 and re-references the head there.
+    * ``center`` ramps smoothly to the measured eye-level pose (NAV_PAN /
+      NAV_TILT) and re-references the head there.
     * Each step moves at most ``MAX_STEP`` normalized units.
     """
     pan0, tilt0 = _read_head()
     _ensure_head_ref()
     if center:
-        target_pan, target_tilt = 0.0, 0.0
+        # On this build calibration midpoint (0, 0) points the camera at the
+        # table.  "Center" must mean the measured eye-level pose, matching
+        # reset/navigation, otherwise the head keeps falling back to a wrong
+        # zero (2026-12-11: tilt=-100 photo).
+        target_pan, target_tilt = NAV_PAN, NAV_TILT
         steps, pause = 80, 0.05
     else:
         if pan is None and dpan is not None:
@@ -317,7 +322,7 @@ def _set_head(pan=None, tilt=None, dpan=None, dtilt=None, center=False):
         if pause:
             time.sleep(pause)
     if center:
-        HEAD_REF["pan"], HEAD_REF["tilt"] = 0.0, 0.0
+        HEAD_REF["pan"], HEAD_REF["tilt"] = NAV_PAN, NAV_TILT
     return {"pan": target_pan, "tilt": target_tilt, "moved": moved}
 
 

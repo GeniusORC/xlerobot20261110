@@ -124,6 +124,8 @@ def main():
                     help="do not shift neutral joystick targets to the home pose")
     ap.add_argument("--no-arm-drive", action="store_true",
                     help="verify base/head only; suppress all arm actions")
+    ap.add_argument("--no-head-drive", action="store_true",
+                    help="suppress head actions (use when head motor 2 is hot)")
     ap.add_argument("--reset-target", choices=("home", "hold", "zero"),
                     default="home",
                     help="reset button target: saved home (default), hold "
@@ -146,6 +148,19 @@ def main():
         return 0
 
     mod = load_example()
+
+    # A single missed ping on a warm servo must not prevent the whole robot
+    # from connecting.  bus_health sees all 16 IDs, but LeRobot's startup ping
+    # has num_retry=0 and intermittently misses head motor 2 (ID 8).  Retry a
+    # few times without changing any calibration or servo parameters.
+    from lerobot.motors.feetech.feetech import FeetechMotorsBus
+    original_ping = FeetechMotorsBus.ping
+
+    def ping_with_retry(self, motor, num_retry=3, raise_on_error=False):
+        return original_ping(self, motor, num_retry=num_retry,
+                             raise_on_error=raise_on_error)
+
+    FeetechMotorsBus.ping = ping_with_retry
 
     # Record Joy-Con instances and seed the fields upstream's solve_loop()
     # accesses before its subclass __init__ sets them.  This patch must be
@@ -406,7 +421,17 @@ def main():
         original_head_init(self, initial_obs, kp=kp)
         registry.append(self)
         self._teleop_started = False
-        self._teleop_home = dict(self.target_positions)
+        # The upstream head zero (midpoint) points at the table on this build.
+        # Use the measured eye-level/navigation pose instead of the pose at
+        # connect, so a bad tilt is never latched in as "home".
+        nav_cfg = CFG.get("navigation") or {}
+        self._teleop_home = {
+            "head_motor_1": float(nav_cfg.get("head_pan", 0.0)),
+            "head_motor_2": float(nav_cfg.get("head_tilt", 92.2)),
+        }
+        # Upstream zero_pos={0,0} points the camera at the table.  Replace it:
+        # "zero" must mean the measured eye-level pose on this robot.
+        self.zero_pos = dict(self._teleop_home)
         self._teleop_ramp = None
 
     original_head_handle = mod.SimpleHeadControl.handle_joycon_input
@@ -424,6 +449,10 @@ def main():
         original_head_handle(self, joycon)
 
     def head_zero(self, robot):
+        if args.no_head_drive:
+            self._teleop_started = True
+            print("[HEAD] suppressed (--no-head-drive)", flush=True)
+            return
         if not self._teleop_started and not args.go_home_at_start:
             self.target_positions = dict(self._teleop_home)
             print("[HEAD] startup: holding current pose (no zero-position snap)",
@@ -444,6 +473,8 @@ def main():
         self._teleop_ramp = goal
 
     def head_p_control(self, robot):
+        if args.no_head_drive:
+            return {}
         action = original_head_p_control(self, robot)
         return _clamp_action(action, robot.get_observation())
 

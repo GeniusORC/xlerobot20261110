@@ -13,7 +13,8 @@ robot:
                                # caster drag / wheel slip so a commanded body
                                # rate equals the actual body rate.
   follow_standoff_m: 0.5       # target person distance in follow mode
-  head_eye_tilt: -63.6         # normalized tilt at eye level (measured 2026-11-16)
+  head_eye_tilt: 92.2          # normalized tilt at eye level (re-measured 2026-12-11
+                               # after manual alignment; raw head tilt=4038)
   head_camera_height_m: 1.09   # D455 optical centre height; measured 2026-12-07
   person_height_m: 1.72        # default tracked person height (operator-set)
   invert_linear: true          # this build drives backward for positive x; patch inverts only x
@@ -88,7 +89,8 @@ navigation:
   # head camera as its only odometry source.  head_tilt defaults to the measured
   # eye-level pose; verify the camera sees obstacles 0.5-3 m ahead on hardware.
   head_pan: 0.0
-  head_tilt: -63.6
+  head_tilt: 92.2              # measured eye level on 2026-12-11; camera must see
+                               # 0.5-3 m ahead when locked here
   max_linear_m_s: 0.25        # below the 0.29 m/s wheel-cap limit
   max_angular_deg_s: 20.0
   # Static base_link -> camera_link extrinsics (Stage 1+).  Height is measured;
