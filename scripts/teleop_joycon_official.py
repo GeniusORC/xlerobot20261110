@@ -188,7 +188,6 @@ def main():
     mod.FixedAxesJoyconRobotics.__init__ = joy_init
 
     if args.preflight:
-        import time
         print("opening both Joy-Cons through joyconrobotics (no robot) ...")
         jr = mod.FixedAxesJoyconRobotics("right", dof_speed=[2, 2, 2, 1, 1, 1])
         jl = mod.FixedAxesJoyconRobotics("left", dof_speed=[2, 2, 2, 1, 1, 1])

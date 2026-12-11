@@ -2878,7 +2878,8 @@ def test_teleop_home():
                          ("no head drive", "--no-head-drive"),
                          ("head home from config", "nav_cfg.get(\"head_tilt\""),
                          ("head zero eye-level", "self.zero_pos = dict(self._teleop_home)"),
-                         ("observation retry", "for attempt in range(3)")):
+                         ("observation retry", "for attempt in range(3)"),
+                         ("time imported globally", "import time\n")):
         good.append(check(f"teleop launcher {label}", token in launcher_src, True))
     good.append(check("teleop upstream zero snap intact",
                       "self.target_positions = self.zero_pos.copy()" in upstream_src,
