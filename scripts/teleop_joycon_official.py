@@ -44,6 +44,7 @@ import argparse
 import importlib.util
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -237,8 +238,19 @@ def main():
 
     def get_observation_once(self, *a, **k):
         if not snapshot["valid"]:
-            snapshot["obs"] = original_get_observation(self, *a, **k)
-            snapshot["valid"] = True
+            # One missing status packet on the head bus must not abort teleop:
+            # retry briefly, then re-raise if the bus is really down.
+            last_error = None
+            for attempt in range(3):
+                try:
+                    snapshot["obs"] = original_get_observation(self, *a, **k)
+                    snapshot["valid"] = True
+                    return snapshot["obs"]
+                except ConnectionError as e:
+                    last_error = e
+                    if attempt < 2:
+                        time.sleep(0.05)
+            raise last_error
         return snapshot["obs"]
 
     cls.get_observation = get_observation_once
