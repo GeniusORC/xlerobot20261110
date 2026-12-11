@@ -235,14 +235,38 @@ def main():
     original_get_observation = cls.get_observation
     snapshot = {"valid": False, "obs": None}
 
+    def observation_without_head(self):
+        """Read arms + wheels only; head values are supplied from config.
+
+        The upstream get_observation() always reads head IDs 7/8 on bus1, which
+        share the cable with the left arm.  When --no-head-drive is active a
+        flaky head servo must not kill the whole loop, so skip those reads and
+        provide a fixed head observation instead.  No head action is generated
+        by the patched head controller in this mode.
+        """
+        left_pos = self.bus1.sync_read("Present_Position", self.left_arm_motors)
+        right_pos = self.bus2.sync_read("Present_Position", self.right_arm_motors)
+        wheel_vel = self.bus2.sync_read("Present_Velocity", self.base_motors)
+        obs = {f"{k}.pos": v for k, v in left_pos.items()}
+        obs.update({f"{k}.pos": v for k, v in right_pos.items()})
+        nav = CFG.get("navigation") or {}
+        obs["head_motor_1.pos"] = float(nav.get("head_pan", 0.0))
+        obs["head_motor_2.pos"] = float(nav.get("head_tilt", 92.2))
+        obs.update(self._wheel_raw_to_body(
+            wheel_vel["base_left_wheel"], wheel_vel["base_right_wheel"]))
+        return obs
+
     def get_observation_once(self, *a, **k):
         if not snapshot["valid"]:
             # One missing status packet on the head bus must not abort teleop:
             # retry briefly, then re-raise if the bus is really down.
+            read = (observation_without_head if args.no_head_drive
+                    else original_get_observation)
             last_error = None
             for attempt in range(3):
                 try:
-                    snapshot["obs"] = original_get_observation(self, *a, **k)
+                    snapshot["obs"] = read(self) if read is observation_without_head \
+                        else original_get_observation(self, *a, **k)
                     snapshot["valid"] = True
                     return snapshot["obs"]
                 except ConnectionError as e:
