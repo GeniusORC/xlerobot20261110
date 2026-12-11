@@ -405,6 +405,9 @@ def main():
         # Upstream gripper_state is 0..90 (degrees), not robot_api's 0..100.
         self.target_positions["gripper"] = min(
             90.0, max(0.0, float(self.target_positions["gripper"])))
+        # Neutral sticks hold the last deliberately commanded pose.  Without
+        # this, releasing a stick or the gripper button would snap back to home.
+        self._teleop_hold = dict(self.target_positions)
 
     def arm_p_control(self, robot):
         if args.no_arm_drive:

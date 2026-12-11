@@ -2880,7 +2880,8 @@ def test_teleop_home():
                          ("head zero eye-level", "self.zero_pos = dict(self._teleop_home)"),
                          ("observation retry", "for attempt in range(3)"),
                          ("time imported globally", "import time\n"),
-                         ("no-head-drive skips head reads", "observation_without_head")):
+                         ("no-head-drive skips head reads", "observation_without_head"),
+                         ("neutral holds last pose", "hold the last deliberately commanded pose")):
         good.append(check(f"teleop launcher {label}", token in launcher_src, True))
     good.append(check("teleop upstream zero snap intact",
                       "self.target_positions = self.zero_pos.copy()" in upstream_src,
