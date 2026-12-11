@@ -2800,6 +2800,107 @@ def test_bus_retry():
     return all(good)
 
 
+def test_teleop_home():
+    import json
+    import teleop_home as th
+
+    good = []
+    joints = th.ARM_JOINTS
+    pose = {f"left_arm_{j}": float(i) for i, j in enumerate(joints)}
+    pose.update({f"right_arm_{j}": float(i + 10) for i, j in enumerate(joints)})
+    good.append(check("teleop home joint list", len(joints), 6))
+    good.append(check("teleop validate left", th.validate_pose(pose, "left"),
+                      {j: float(i) for i, j in enumerate(joints)}))
+    good.append(check("teleop validate right", th.validate_pose(pose, "right")["gripper"], 15.0))
+
+    raised = False
+    try:
+        th.validate_pose({k: v for k, v in pose.items()
+                          if k != "left_arm_gripper"}, "left")
+    except ValueError:
+        raised = True
+    good.append(check("teleop rejects missing joint", raised, True))
+
+    bad = dict(pose)
+    bad["right_arm_gripper"] = 101.0
+    raised = False
+    try:
+        th.validate_pose(bad, "right")
+    except ValueError:
+        raised = True
+    good.append(check("teleop rejects out-of-range gripper", raised, True))
+
+    home = {"shoulder_pan": 10.0, "gripper": 50.0}
+    neutral = {"shoulder_pan": 4.0, "gripper": 20.0}
+    good.append(check("teleop home offset", th.joint_offset(home, neutral),
+                      {"shoulder_pan": 6.0, "gripper": 30.0}))
+    good.append(check("teleop clamp step",
+                      th.clamp_step({"a": 0.0, "b": 5.0}, {"a": 3.0, "b": 0.0}, 2.0),
+                      {"a": 2.0, "b": 3.0}))
+    good.append(check("teleop clamp pose",
+                      th.clamp_pose({"left_arm_shoulder_pan": 120.0, "gripper": -2.0}),
+                      {"left_arm_shoulder_pan": 98.0, "gripper": 0.0}))
+    good.append(check("teleop gripper scale", th.to_upstream_gripper(50.0), 45.0))
+    good.append(check("teleop raw stick neutral",
+                      th.arm_input_active(1900, 2100, 1900, 2100, (0, 0, 0)), False))
+    good.append(check("teleop raw stick active",
+                      th.arm_input_active(2400, 2100, 1900, 2100, (0, 0, 0)), True))
+    good.append(check("teleop raw button active",
+                      th.arm_input_active(1900, 2100, 1900, 2100, (0, 1, 0)), True))
+    raised = False
+    try:
+        th.to_upstream_gripper(101.0)
+    except ValueError:
+        raised = True
+    good.append(check("teleop rejects gripper >100", raised, True))
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "home.json"
+        p.write_text(json.dumps({"left": pose, "right": pose}), encoding="utf-8")
+        loaded = th.load_home(p)
+        good.append(check("teleop load home",
+                          th.validate_pose(loaded["left"], "left")["shoulder_pan"],
+                          0.0))
+        good.append(check("teleop missing home", th.load_home(Path(td) / "nope.json"), None))
+
+    launcher_src = (ROOT / "scripts" / "teleop_joycon_official.py").read_text(
+        encoding="utf-8")
+    upstream_src = (ROOT / "XLeRobot" / "software" / "examples" /
+                    "7_xlerobot_2wheels_teleop_joycon.py").read_text(encoding="utf-8")
+    for label, token in (("hold at start", "startup: holding current pose"),
+                         ("reset ramp", "_teleop_ramp"),
+                         ("per-tick clamp", "_clamp_action"),
+                         ("home offset", "joint_offset"),
+                         ("no arm drive", "--no-arm-drive"),
+                         ("stick-gated hold", "arm_input_active"),
+                         ("hold at start switch", "--hold-at-start")):
+        good.append(check(f"teleop launcher {label}", token in launcher_src, True))
+    good.append(check("teleop upstream zero snap intact",
+                      "self.target_positions = self.zero_pos.copy()" in upstream_src,
+                      True))
+    # The launcher's --go-home-at-start flag must default to True: this is what
+    # makes both arms start from the same saved physical home pose.  Parse the
+    # source offline; importing/calling main() would touch real Joy-Cons.
+    import ast
+    tree = ast.parse(launcher_src)
+    go_home_default = None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr != "add_argument" or not node.args:
+            continue
+        first = node.args[0]
+        if not isinstance(first, ast.Constant) or first.value != "--go-home-at-start":
+            continue
+        for kw in node.keywords:
+            if kw.arg == "default" and isinstance(kw.value, ast.Constant):
+                go_home_default = kw.value.value
+    good.append(check("teleop startup home default", go_home_default, True))
+    return all(good)
+
+
 def test_service_selection():
     """Selective startup used by `start_demo.sh --nav` (robot_api only)."""
     import demo_manager
@@ -3033,7 +3134,8 @@ def main():
                test_bus_retry(),
                test_nav_reentry_idempotent(),
                test_sigterm_stops_base(),
-               test_service_selection()]
+               test_service_selection(),
+               test_teleop_home()]
     print("\nALL PASS" if all(results) else "\nFAILURES PRESENT")
     return 0 if all(results) else 1
 

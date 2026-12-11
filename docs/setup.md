@@ -1108,16 +1108,31 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 uv pip install --python .venv-robot/bin/python hid PyGLM scipy
 ```
 
-Then:
+Then capture the arm home pose **while `robot_api` is still running** (this is
+a read-only pose save; it does not move the arms):
 
 ```bash
-# robot_api owns the serial ports; stop it first
-kill $(cat /tmp/opencode/robot_api.pid)
+curl -s -X POST http://127.0.0.1:8090/arm/poses/home
+curl -s http://127.0.0.1:8090/arm/state      # verify both arms answered
+python3 -m json.tool data/poses/home.json
+```
 
+Only then stop `robot_api` (and its supervisor) so the official teleop can own
+the serial ports:
+
+```bash
+bash scripts/stop_demo.sh                   # stops the supervised stack
+pgrep -af robot_api.py || echo 'ports free'
 .venv-robot/bin/python scripts/teleop_joycon_official.py --check-only
 .venv-robot/bin/python scripts/teleop_joycon_official.py --preflight
+# Stage 1: base/head only, arms suppressed
+.venv-robot/bin/python scripts/teleop_joycon_official.py --fps 20 --no-arm-drive
+# Stage 2: full body once stage 1 is clean
 .venv-robot/bin/python scripts/teleop_joycon_official.py --fps 20
 ```
+
+`data/poses/home.json` is in git's `data/` exclusion; `home.raw.json` is a
+raw backup. The working file is clamped to the robot_api joint ranges.
 
 Control map (official):
 
@@ -1132,7 +1147,7 @@ Control map (official):
 | left L / stick click | left arm Z up / down |
 | left ZL | toggle + ramp the left gripper |
 | left d-pad | head tilt (up/down) and pan (left/right) |
-| right ＋ | both arms and head to the zero pose |
+| right ＋ | ramp both arms and head back to home (default) |
 
 Two upstream issues the launcher patches without editing the example:
 
@@ -1145,6 +1160,29 @@ Two upstream issues the launcher patches without editing the example:
    (`ConnectionError: no status packet`). The launcher serves all four calls
    from one snapshot per iteration, bringing it down to ~6 reads like
    `robot_api.py`.
+3. Startup and the reset button called `move_to_zero_position()`, which set all
+   arm joints to calibration zero in **one unclamped step** and closed both
+   grippers instantly. The launcher now holds the current pose at startup,
+   aligns neutral joystick input to the saved home pose, ramps reset over
+   multiple ticks, clamps each tick, and stops the wheels on reset.
+
+The left Joy-Con's gyro also drifts while resting (observed ~1.3 rad over
+20 s). The launcher therefore keeps the captured pose while all stick axes are
+centred; the upstream gyro/IK path only runs while a stick is deliberately
+moved. If a pad is left resting on an unstable surface, expect the wrist to
+respond to that motion.
+
+Startup now ramps both arms to the saved home by default. This fixes the
+"two zero poses are different" bug: the upstream calibration-zero is per-motor
+and physically asymmetric, so holding an arbitrary current pose or using the
+raw zero target gave different arm shapes. `--hold-at-start` keeps the current
+pose instead. Neutral detection uses raw Joy-Con stick/button values, so a
+resting pad's gyro drift cannot move the wrist.
+
+Useful switches: `--reset-target {home,hold,zero}` (default `home`),
+`--no-home-offset`, `--hold-at-start`, `--max-step N`, `--no-arm-drive`.
+For rollback to upstream behaviour use
+`--no-home-offset --reset-target zero --max-step 100 --hold-at-start`.
 
 `--preflight` opens both Joy-Cons, runs the gyro calibration and prints pose
 and buttons without connecting to the robot.

@@ -238,6 +238,13 @@ never send health or identity data through it. See `docs/plan_pear_bridge.md`.
 .venv-robot/bin/python scripts/teleop_joy.py --list
 .venv-robot/bin/python scripts/teleop_joy.py --takeover
 
+# Official Joy-Con full-body teleop: save home while robot_api is up,
+# then stop robot_api and preflight the pads before enabling motors.
+curl -s -X POST http://127.0.0.1:8090/arm/poses/home
+.venv-robot/bin/python scripts/teleop_joycon_official.py --check-only
+.venv-robot/bin/python scripts/teleop_joycon_official.py --preflight
+.venv-robot/bin/python scripts/teleop_joycon_official.py --fps 20 --no-arm-drive
+
 # Voice loop (built-in mic; use headset/USB array mic for far field)
 .venv/bin/python scripts/voice_loop.py --record 5
 

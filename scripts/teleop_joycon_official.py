@@ -7,10 +7,11 @@ This is a thin launcher around the unmodified upstream example
 
 The example constructs ``XLerobot2WheelsConfig`` with library defaults
 (``wheel_radius=0.05``, ``wheelbase=0.25`` and a full camera set).  This robot
-has 63.5 mm wheels on a 414 mm wheelbase and its cameras are owned by
+has 63.5 mm wheels on a 543 mm effective wheelbase and its cameras are owned by
 ``camera_web.py``, so the launcher injects the measured values and disables the
-cameras.  Nothing else is changed: the base ramp, arm IK, head d-pad and
-gripper logic all come from the official file.
+cameras.  The base ramp, arm IK, head d-pad and gripper logic come from the
+official file; startup/reset are patched here so the arms and head hold their
+current pose instead of snapping to the calibration zero pose.
 
 Official control map (see the upstream docstring):
 
@@ -20,7 +21,8 @@ Official control map (see the upstream docstring):
               R / L shoulder = Z up, stick click = Z down
               ZR / ZL = hold to toggle and then ramp the gripper
     head      left Joy-Con d-pad (up/down = tilt, left/right = pan)
-    reset     right + (plus) -> both arms and head to the zero pose
+    reset     right + (plus) -> both arms and head back to the saved home pose
+              (or hold current / upstream zero via --reset-target)
 
 Requirements (both need root once):
 
@@ -46,7 +48,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from config_loader import CFG
+from config_loader import CFG, project_path
+from teleop_home import (arm_input_active, clamp_pose, clamp_step,
+                         joint_offset, load_home, to_upstream_gripper,
+                         validate_pose)
+
 SOFTWARE = os.path.join(ROOT, "XLeRobot", "software")
 EXAMPLE = os.path.join(
     SOFTWARE, "examples", "7_xlerobot_2wheels_teleop_joycon.py")
@@ -112,6 +118,25 @@ def main():
     ap.add_argument("--fps", type=float, default=20.0,
                     help="control loop rate; the upstream loop has no sleep, "
                          "so it runs at ~50 Hz and overloads the motor bus")
+    ap.add_argument("--home", default=str(project_path("data/poses/home.json")),
+                    help="saved two-arm home pose (robot_api /arm/poses format)")
+    ap.add_argument("--no-home-offset", action="store_true",
+                    help="do not shift neutral joystick targets to the home pose")
+    ap.add_argument("--no-arm-drive", action="store_true",
+                    help="verify base/head only; suppress all arm actions")
+    ap.add_argument("--reset-target", choices=("home", "hold", "zero"),
+                    default="home",
+                    help="reset button target: saved home (default), hold "
+                         "current, or upstream calibration zero")
+    ap.add_argument("--max-step", type=float,
+                    default=float(CFG["arms"]["max_step"]),
+                    help="max normalised joint change per 20 Hz control tick")
+    ap.add_argument("--go-home-at-start", action="store_true", default=True,
+                    help="ramp to home at startup (default; fixes asymmetric "
+                         "startup poses)")
+    ap.add_argument("--hold-at-start", dest="go_home_at_start",
+                    action="store_false",
+                    help="hold current pose at startup instead of ramping home")
     args, rest = ap.parse_known_args()
 
     if not check_hidraw():
@@ -121,6 +146,30 @@ def main():
         return 0
 
     mod = load_example()
+
+    # Record Joy-Con instances and seed the fields upstream's solve_loop()
+    # accesses before its subclass __init__ sets them.  This patch must be
+    # installed before --preflight, which constructs both controllers.
+    joycons: dict = {}
+    original_joy_init = mod.FixedAxesJoyconRobotics.__init__
+
+    def joy_init(self, device, **kwargs):
+        is_right = str(device).lower().startswith("right")
+        self.joycon_stick_v_0 = 1900 if is_right else 2300
+        self.joycon_stick_h_0 = 2100 if is_right else 2000
+        self.gripper_speed = 0.4
+        self.gripper_direction = 1
+        self.gripper_min = 0
+        self.gripper_max = 90
+        self.last_gripper_button_state = 0
+        original_joy_init(self, device, **kwargs)
+        try:
+            side = "right" if self.joycon.is_right() else "left"
+            joycons[side] = self
+        except Exception:
+            pass
+
+    mod.FixedAxesJoyconRobotics.__init__ = joy_init
 
     if args.preflight:
         import time
@@ -178,6 +227,230 @@ def main():
         return snapshot["obs"]
 
     cls.get_observation = get_observation_once
+
+    # Load and validate the saved home pose before any motor action.  Gripper
+    # values are converted from robot_api's 0..100 to the upstream 0..90 scale.
+    home_raw = load_home(args.home)
+    home = {}
+    if home_raw:
+        try:
+            for arm in ("left", "right"):
+                if arm not in home_raw:
+                    raise KeyError(f"missing '{arm}' side")
+                pose = validate_pose(home_raw[arm], arm)
+                pose["gripper"] = to_upstream_gripper(pose["gripper"])
+                home[arm] = pose
+        except (KeyError, TypeError, ValueError) as e:
+            print(f"invalid home pose {args.home}: {e}", file=sys.stderr)
+            return 2
+    elif not args.no_home_offset or args.reset_target == "home":
+        print(f"home pose not found: {args.home}\n"
+              "  Re-capture it while robot_api is running:\n"
+              "    curl -s -X POST http://127.0.0.1:8090/arm/poses/home\n"
+              "  Or pass --no-home-offset --reset-target hold/zero.",
+              file=sys.stderr)
+        return 2
+
+    # Patches below all live in this launcher; the vendored example is intact.
+    max_step = max(0.0, float(args.max_step))
+    registry: list = []
+
+    def _clamp_action(action, obs):
+        """Limit one control tick and clamp absolute ranges like robot_api."""
+        out = {}
+        for key, value in action.items():
+            low, high = ((0.0, 100.0) if "gripper" in key else (-98.0, 98.0))
+            goal = min(high, max(low, float(value)))
+            current = float(obs.get(key, goal))
+            delta = max(-max_step, min(max_step, goal - current))
+            out[key] = min(high, max(low, current + delta))
+        return out
+
+    original_arm_init = mod.SimpleTeleopArm.__init__
+    original_arm_handle = mod.SimpleTeleopArm.handle_joycon_input
+    original_arm_p_control = mod.SimpleTeleopArm.p_control_action
+    original_arm_zero = mod.SimpleTeleopArm.move_to_zero_position
+
+    def arm_init(self, joint_map, initial_obs, kinematics, prefix="right", kp=1):
+        original_arm_init(self, joint_map, initial_obs, kinematics,
+                          prefix=prefix, kp=kp)
+        registry.append(self)
+        self._teleop_home = home.get(prefix)
+        self._teleop_started = False
+        self._teleop_ramp = None
+        self._teleop_hold = None
+        # Compute the upstream neutral baseline once from a single offline call.
+        # It does not move the robot; it only writes target_positions.
+        saved = dict(self.target_positions)
+        try:
+            neutral_pose = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            joycon = joycons.get(prefix)
+            if joycon is not None:
+                pose, _, _ = joycon.get_control()
+                if len(pose) >= 6:
+                    neutral_pose = tuple(float(v) for v in pose[:6])
+                print(f"[{prefix}] neutral joycon pose "
+                      f"{[round(v, 3) for v in neutral_pose]}", flush=True)
+            original_arm_handle(self, neutral_pose, 0.0)
+            neutral = dict(self.target_positions)
+            self._teleop_offset = (None if args.no_home_offset or not self._teleop_home
+                                   else joint_offset(self._teleop_home, neutral))
+        except Exception as e:
+            print(f"[{prefix}] neutral baseline failed: {e}", file=sys.stderr)
+            self._teleop_offset = None
+        finally:
+            self.target_positions = saved
+
+    def arm_handle(self, joycon_pose, gripper_state):
+        # During a reset ramp, ignore joystick input until the bounded target
+        # has been reached; otherwise the next tick would overwrite the ramp.
+        if getattr(self, "_teleop_ramp", None) is not None:
+            goal = self._teleop_ramp
+            self.target_positions = clamp_step(
+                self.target_positions, goal, max_step)
+            self.target_positions = clamp_pose(self.target_positions)
+            if all(abs(self.target_positions[j] - goal[j]) <= 1e-6
+                   for j in goal):
+                self._teleop_ramp = None
+                self._teleop_hold = dict(self.target_positions)
+                print(f"[{self.prefix}] reset ramp done", flush=True)
+            return
+        # Gyro drift from a resting Joy-Con is interpreted by upstream as wrist
+        # motion (left pad drifted ~1.3 rad in 20 s).  Only run the upstream
+        # IK/wrist gyro path while a raw stick or arm button is deliberately
+        # active; otherwise hold the captured pose.  Raw sticks are used here
+        # because upstream's accumulated pose drifts by itself.
+        jc = getattr(joycons.get(self.prefix), "joycon", None)
+        active = True
+        if jc is not None:
+            right = self.prefix == "right"
+            try:
+                v = (jc.get_stick_right_vertical() if right
+                     else jc.get_stick_left_vertical())
+                h = (jc.get_stick_right_horizontal() if right
+                     else jc.get_stick_left_horizontal())
+                buttons = ((jc.get_button_r(), jc.get_button_r_stick(),
+                            jc.get_button_zr()) if right else
+                           (jc.get_button_l(), jc.get_button_l_stick(),
+                            jc.get_button_zl()))
+                j = joycons[self.prefix]
+                active = arm_input_active(
+                    v, h, j.joycon_stick_v_0, j.joycon_stick_h_0, buttons)
+            except Exception:
+                active = True
+        if not active and getattr(self, "_teleop_hold", None):
+            self.target_positions = dict(self._teleop_hold)
+            self.target_positions = clamp_pose(self.target_positions)
+            return
+        original_arm_handle(self, joycon_pose, gripper_state)
+        if self._teleop_offset:
+            for joint, delta in self._teleop_offset.items():
+                if joint == "gripper":
+                    # main() writes raw 0..90 gripper_state before handle();
+                    # shift it into the home gripper range, then clamp below.
+                    self.target_positions[joint] = gripper_state + delta
+                else:
+                    self.target_positions[joint] += delta
+        self.target_positions = clamp_pose(self.target_positions)
+        # Upstream gripper_state is 0..90 (degrees), not robot_api's 0..100.
+        self.target_positions["gripper"] = min(
+            90.0, max(0.0, float(self.target_positions["gripper"])))
+
+    def arm_p_control(self, robot):
+        if args.no_arm_drive:
+            return {}
+        action = original_arm_p_control(self, robot)
+        return _clamp_action(action, robot.get_observation())
+
+    def arm_zero(self, robot):
+        if args.no_arm_drive:
+            return
+        if not self._teleop_started and not args.go_home_at_start:
+            # Startup: hold the pose read at connect; never jump to zero/home.
+            self.target_positions = dict(self.joint_positions)
+            self._teleop_hold = dict(self.joint_positions)
+            print(f"[{self.prefix}] startup: holding current pose "
+                  f"(no zero-position snap)", flush=True)
+            self._teleop_started = True
+            action = _clamp_action(self.p_control_action(robot),
+                                   robot.get_observation())
+            robot.send_action(action)
+            return
+        self._teleop_started = True
+        goal = dict(self._teleop_home or self.joint_positions)
+        if args.reset_target == "hold":
+            goal = dict(self.joint_positions)
+        elif args.reset_target == "zero":
+            goal = dict(self.zero_pos)
+        # The upstream reset branch does not send a base action.  Stop the
+        # wheels explicitly so a held Y/A/X/B cannot keep driving during ramp.
+        robot.send_action({"x.vel": 0.0, "theta.vel": 0.0})
+        self.target_positions = clamp_pose(self.target_positions)
+        goal = clamp_pose(goal)
+        steps = max((abs(goal[j] - self.target_positions[j])
+                     for j in goal), default=0.0) / max(max_step, 1e-6)
+        print(f"[{self.prefix}] reset ramp -> {args.reset_target}: "
+              f"{int(steps) + 1} tick(s) to {goal}", flush=True)
+        self._teleop_ramp = goal
+
+    mod.SimpleTeleopArm.__init__ = arm_init
+    mod.SimpleTeleopArm.handle_joycon_input = arm_handle
+    mod.SimpleTeleopArm.p_control_action = arm_p_control
+    mod.SimpleTeleopArm.move_to_zero_position = arm_zero
+
+    original_head_init = mod.SimpleHeadControl.__init__
+    original_head_zero = mod.SimpleHeadControl.move_to_zero_position
+    original_head_p_control = mod.SimpleHeadControl.p_control_action
+
+    def head_init(self, initial_obs, kp=1):
+        original_head_init(self, initial_obs, kp=kp)
+        registry.append(self)
+        self._teleop_started = False
+        self._teleop_home = dict(self.target_positions)
+        self._teleop_ramp = None
+
+    original_head_handle = mod.SimpleHeadControl.handle_joycon_input
+
+    def head_handle(self, joycon):
+        if getattr(self, "_teleop_ramp", None) is not None:
+            goal = self._teleop_ramp
+            self.target_positions = clamp_step(
+                self.target_positions, goal, max_step)
+            if all(abs(self.target_positions[j] - goal[j]) <= 1e-6
+                   for j in goal):
+                self._teleop_ramp = None
+                print("[HEAD] reset ramp done", flush=True)
+            return
+        original_head_handle(self, joycon)
+
+    def head_zero(self, robot):
+        if not self._teleop_started and not args.go_home_at_start:
+            self.target_positions = dict(self._teleop_home)
+            print("[HEAD] startup: holding current pose (no zero-position snap)",
+                  flush=True)
+            self._teleop_started = True
+            action = _clamp_action(self.p_control_action(robot),
+                                   robot.get_observation())
+            robot.send_action(action)
+            return
+        self._teleop_started = True
+        goal = dict(self._teleop_home)
+        if args.reset_target == "hold":
+            goal = dict(self.target_positions)
+        elif args.reset_target == "zero":
+            goal = dict(self.zero_pos)
+        robot.send_action({"x.vel": 0.0, "theta.vel": 0.0})
+        print(f"[HEAD] reset ramp -> {args.reset_target} {goal}", flush=True)
+        self._teleop_ramp = goal
+
+    def head_p_control(self, robot):
+        action = original_head_p_control(self, robot)
+        return _clamp_action(action, robot.get_observation())
+
+    mod.SimpleHeadControl.__init__ = head_init
+    mod.SimpleHeadControl.handle_joycon_input = head_handle
+    mod.SimpleHeadControl.move_to_zero_position = head_zero
+    mod.SimpleHeadControl.p_control_action = head_p_control
 
     # The upstream loop never calls precise_sleep, so it spins at ~50 Hz.
     # log_rerun_data() is its last call: pace the loop there and drop the
