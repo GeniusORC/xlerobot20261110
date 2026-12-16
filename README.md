@@ -5,6 +5,9 @@ Working repository for the 智能养老服务领域轮式机器人关键技术�
 **Project status & roadmap:** [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
 — what is verified, what is blocked, and the current risk register.
 
+**New machine:** [`docs/FRESH_CLONE.md`](docs/FRESH_CLONE.md)
+— clone, upstream `XLeRobot/` dependency, venvs, udev, and the offline gate.
+
 ## Hardware
 
 - XLeRobot 0.4.0, two-wheel differential base (5-inch wheels)

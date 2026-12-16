@@ -11,6 +11,8 @@ __pycache__/
 # keep the committed architecture diagrams
 !docs/images/*.png
 .pytest_cache/
+.codebuddy/
+docs/evidence/nav2_finish_20261208/loc_goalstability.log
 
 # Sensitive / large local files
 *.doc
